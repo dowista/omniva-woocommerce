@@ -733,6 +733,13 @@
       }
       lastLabel = response.data.label;
       if (!response.data.error) { notices.find('.omnivalt-tracking-failure').remove(); }
+      var recoveryNotice = notices.find('.omnivalt-tracking-recovery-failure');
+      if (!response.data.recovery_message) {
+        recoveryNotice.remove();
+      } else if (!recoveryNotice.length) {
+        $('<div>', {class: 'notice notice-warning omnivalt-tracking-notice omnivalt-tracking-recovery-failure'})
+          .append($('<p>', {role: 'status', text: response.data.recovery_message})).prependTo(notices);
+      }
       if (response.data.failed) { failed(null, response.data.failure_message); return; }
       if (!response.data.complete) { checkAgain(2000); return; }
       status.text(response.data.label);

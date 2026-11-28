@@ -10,15 +10,12 @@ class OmnivaLt_Manifest_Page
     $folder_css = '/assets/css/';
     $folder_js = '/assets/js/';
 
-    // The plugin entry point defines OMNIVALT_DIR before this controller is loaded.
-    // @phpstan-ignore constant.notFound
     wp_enqueue_style('omnivalt_admin_manifest', plugins_url($folder_css . 'omniva_admin_manifest.css', OmnivaLt_Core::$main_file_path), array(), filemtime(OMNIVALT_DIR . 'assets/css/omniva_admin_manifest.css'));
     wp_enqueue_style('bootstrap-datetimepicker', plugins_url($folder_js . 'datetimepicker/bootstrap-datetimepicker.min.css', OmnivaLt_Core::$main_file_path));
 
     wp_enqueue_script('moment', plugins_url($folder_js . 'moment.min.js', OmnivaLt_Core::$main_file_path), array(), null, true);
     wp_enqueue_script('bootstrap-datetimepicker', plugins_url($folder_js . 'datetimepicker/bootstrap-datetimepicker.min.js', OmnivaLt_Core::$main_file_path), array('jquery', 'moment'), null, true);
     wp_enqueue_script('omniva_helper', plugins_url($folder_js . 'omniva_helper.js', OmnivaLt_Core::$main_file_path), array(), null, true);
-    // @phpstan-ignore constant.notFound
     wp_enqueue_script('omniva_manifest', plugins_url($folder_js . 'omniva_manifest.js', OmnivaLt_Core::$main_file_path), array('jquery'), filemtime(OMNIVALT_DIR . 'assets/js/omniva_manifest.js'), true);
     wp_localize_script('omniva_manifest', 'omnivaltTracking', array(
       'url' => admin_url('admin-ajax.php'), 'nonce' => wp_create_nonce('omnivalt_tracking'),
@@ -279,7 +276,7 @@ class OmnivaLt_Manifest_Page
       $labels = OmnivaLt_Manifest_Page::tracking_labels();
       if ( isset($labels[$row['shipment_status']]) ) {
         $event = OmnivaLt_Tracking_Storage::latest_event($state);
-        $event_name = empty($event['event_id']) ? __('Shipment registered', 'omnivalt') : (isset($event['event_name']) && is_string($event['event_name']) ? $event['event_name'] : '');
+        $event_name = empty($event['event_id']) ? __('Shipment registered', 'omnivalt') : self::tracking_event_name($event, '');
         $event_date = self::format_tracking_event_date(empty($event) ? ($state['registered_at'] ?? '') : ($event['event_date'] ?? ''));
         $location_name = isset($event['location_name']) && is_string($event['location_name']) ? trim($event['location_name']) : '';
         $warnings = array();
@@ -415,7 +412,7 @@ class OmnivaLt_Manifest_Page
         wp_send_json_error($error, 500);
       }
       $events[] = array(
-        'name' => isset($event['event_name']) && is_string($event['event_name']) && '' !== $event['event_name'] ? $event['event_name'] : $event['event_code'],
+        'name' => self::tracking_event_name($event, $event['event_code']),
         'date' => self::format_tracking_event_date($event['event_date'] ?? ''),
         'location' => isset($event['location_name']) && is_string($event['location_name']) ? $event['location_name'] : '',
       );
@@ -428,6 +425,15 @@ class OmnivaLt_Manifest_Page
       );
     }
     wp_send_json_success(array('events' => $events));
+  }
+
+  private static function tracking_event_name( $event, $fallback )
+  {
+    $label = OmnivaLt_Tracking_Sync::event_label($event['event_code'] ?? '');
+    if ( null !== $label ) {
+      return $label;
+    }
+    return isset($event['event_name']) && is_string($event['event_name']) && '' !== $event['event_name'] ? $event['event_name'] : $fallback;
   }
 
   private static function tracking_gap_id( $state )
@@ -447,6 +453,7 @@ class OmnivaLt_Manifest_Page
         'preparing' => true,
         'retry_after' => 0,
         'failure_message' => '',
+        'recovery_message' => '',
         'error' => false, 'failed' => false, 'gap' => false, 'complete' => true,
         'gap_id' => '',
       );
@@ -460,6 +467,9 @@ class OmnivaLt_Manifest_Page
       'error' => ! empty($state['failed_since']) && $state['failed_since'] <= time() - DAY_IN_SECONDS,
       'failed' => ! empty($state['failed_since']),
       'failure_message' => ! empty($state['failed_since']) ? self::tracking_failure_message($state['last_failure'] ?? array()) : '',
+      'recovery_message' => ! empty($state['link_recovery']['failures'])
+        ? __('Some shipment tracking events could not be linked to orders. The plugin will retry automatically.', 'omnivalt')
+        : '',
       'preparing' => false,
       'retry_after' => OmnivaLt_Tracking_Sync::manual_retry_after($state),
       'gap' => '' !== $gap_id && $gap_id !== get_option('omnivalt_tracking_dismissed_gap_' . $account['id'], ''),

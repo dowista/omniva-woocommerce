@@ -9,7 +9,7 @@ class OmnivaLt_Core
     self::load_classes();
     self::load_pre_init_hooks();
     OmnivaLt_Cronjob::register_activation_hooks();
-    register_activation_hook(self::$main_file_path, array('OmnivaLt_Tracking_Sync', 'ensure_scheduled'));
+    register_activation_hook(self::$main_file_path, array('OmnivaLt_Tracking_Sync', 'activate'));
     register_deactivation_hook(self::$main_file_path, array('OmnivaLt_Tracking_Sync', 'deactivate'));
 
     add_action('init', function() {

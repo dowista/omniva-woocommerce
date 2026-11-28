@@ -3,8 +3,6 @@ if ( ! defined('ABSPATH') ) {
   exit;
 }
 
-// The plugin bootstrap defines the URL via plugin_dir_url(), which PHPStan cannot resolve in the staged scan.
-// @phpstan-ignore constant.notFound
 $news_image_url = OMNIVALT_URL . 'assets/img/admin/';
 ?>
 <dialog id="omnivalt-settings-news" class="omnivalt-settings-news" aria-labelledby="omnivalt-settings-news-title">
@@ -26,6 +24,10 @@ $news_image_url = OMNIVALT_URL . 'assets/img/admin/';
       <div class="omnivalt-settings-news__brand-art" aria-hidden="true">
         <img class="omnivalt-settings-news__illustration" src="<?php echo esc_url($news_image_url . 'news-parcel-illustration.png'); ?>" width="240" height="343" alt="" loading="lazy" />
       </div>
+      <button type="button" class="omnivalt-settings-news__changelog-open" data-settings-news-changelog-open>
+        <span><?php esc_html_e('View changelog', 'omnivalt'); ?></span>
+        <span class="dashicons dashicons-arrow-right-alt2" aria-hidden="true"></span>
+      </button>
     </header>
 
     <div class="omnivalt-settings-news__updates" role="region" aria-label="<?php esc_attr_e('Plugin updates', 'omnivalt'); ?>" tabindex="0">
@@ -60,11 +62,6 @@ $news_image_url = OMNIVALT_URL . 'assets/img/admin/';
           </div>
         </div>
       </section>
-
-      <button type="button" class="omnivalt-settings-news__changelog-open" data-settings-news-changelog-open>
-        <span><?php esc_html_e('View changelog', 'omnivalt'); ?></span>
-        <span class="dashicons dashicons-arrow-right-alt2" aria-hidden="true"></span>
-      </button>
     </div>
 
     <section class="omnivalt-settings-news__changelog" data-settings-news-changelog hidden role="region" aria-labelledby="omnivalt-settings-news-changelog-title" tabindex="0">

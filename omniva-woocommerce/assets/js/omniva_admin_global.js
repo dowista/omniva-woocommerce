@@ -43,11 +43,13 @@
       var content = dialog.querySelector('[data-settings-news-changelog-content]');
       var status = dialog.querySelector('[data-settings-news-changelog-status]');
       var back = dialog.querySelector('[data-settings-news-changelog-back]');
-      if (!updates || !changelog || !content) {
+      var openButton = dialog.querySelector('[data-settings-news-changelog-open]');
+      if (!updates || !changelog || !content || !openButton) {
         return;
       }
 
       updates.hidden = true;
+      openButton.hidden = true;
       changelog.hidden = false;
       if (back) {
         back.focus();
@@ -125,6 +127,7 @@
         updates.hidden = false;
       }
       if (openButton) {
+        openButton.hidden = false;
         openButton.focus();
       }
     }

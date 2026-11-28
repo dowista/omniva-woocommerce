@@ -8,6 +8,8 @@ class OmnivaLt_Tracking_Sync
   const LINKS_HOOK = 'omnivalt_tracking_fill_links';
   const RETRY_ORDER_HOOK = 'omnivalt_tracking_retry_order_links';
   private const LINKS_OPTION = 'omnivalt_tracking_links_v1';
+  private const LINK_RECOVERY_OPTION = 'omnivalt_tracking_link_recovery';
+  private const LINK_RECOVERY_FAILURE_LIMIT = 3;
   private const LINKS_BATCH_SIZE = 100;
   private const ORDER_RETRY_DELAYS = array(1, 5, 30, 60);
   private const SCHEDULE_CHECK_TRANSIENT = 'omnivalt_tracking_schedule_check';
@@ -25,6 +27,14 @@ class OmnivaLt_Tracking_Sync
     }
     $environment = defined('_OMNIVA_API_USE_TEST_OMX_') && _OMNIVA_API_USE_TEST_OMX_ ? 'test' : 'live';
     return array('id' => hash('sha256', $environment . "\0" . $user), 'user' => $user, 'password' => $settings['api_pass']);
+  }
+
+  public static function activate()
+  {
+    if ( get_option(self::LINKS_OPTION, array()) ) {
+      update_option(self::LINK_RECOVERY_OPTION, wp_generate_uuid4(), false);
+    }
+    self::ensure_scheduled();
   }
 
   public static function initialize_schedule()
@@ -213,7 +223,7 @@ class OmnivaLt_Tracking_Sync
             throw new \RuntimeException('Manual tracking synchronization could not be recorded.');
           }
         }
-        self::run_locked($account);
+        self::run_locked($account, true === $manual);
       } catch ( \Throwable $e ) {
         self::record_failure($account['id']);
         self::schedule(time() + HOUR_IN_SECONDS, false);
@@ -238,7 +248,7 @@ class OmnivaLt_Tracking_Sync
     wp_unschedule_hook(self::RETRY_ORDER_HOOK);
   }
 
-  private static function run_locked( $account )
+  private static function run_locked( $account, $manual )
   {
     global $wpdb;
     $storage = new OmnivaLt_Tracking_Storage($wpdb);
@@ -253,23 +263,7 @@ class OmnivaLt_Tracking_Sync
       throw new \RuntimeException('Tracking storage unavailable.');
     }
     foreach ( $barcodes as $barcode ) {
-      $events = $storage->pending($account['id'], $barcode);
-      if ( false === $events ) {
-        throw new \RuntimeException('Tracking pending events could not be read.');
-      }
-      if ( empty($events) ) {
-        continue;
-      }
-      $merged = self::merge_stored_history($storage, $account['id'], $barcode, $events);
-      if ( false === $merged ) {
-        throw new \RuntimeException('Tracking state could not be saved.');
-      }
-      if ( true === $merged ) {
-        $last = end($events);
-        if ( ! $storage->delete_pending_through($account['id'], $barcode, $last['eventId']) ) {
-          throw new \RuntimeException('Tracking pending events could not be saved.');
-        }
-      }
+      self::apply_pending_barcode($storage, $account['id'], $barcode);
     }
     $sync = get_option($key, array());
     $sync = is_array($sync) ? $sync : array();
@@ -351,11 +345,138 @@ class OmnivaLt_Tracking_Sync
       self::schedule(time() + HOUR_IN_SECONDS, false);
       return;
     }
-    if ( $last_page ) {
-      $storage->purge_pending(time() - 7 * DAY_IN_SECONDS);
-      self::schedule(time() + HOUR_IN_SECONDS);
-    } else {
+    if ( ! $last_page ) {
       self::schedule(time() + MINUTE_IN_SECONDS);
+      return;
+    }
+
+    // The OMX page is committed. Recovery failures must not mark it as failed.
+    $recovery_saved = true;
+    try {
+      $previous_recovery = $sync['link_recovery'] ?? null;
+      $recovering = self::recover_pending_links($storage, $account['id'], $sync, $manual);
+      if ( $previous_recovery !== ($sync['link_recovery'] ?? null) ) {
+        update_option($key, $sync, false);
+        $recovery_saved = get_option($key) === $sync;
+      }
+    } catch ( \Throwable $e ) {
+      $recovering = false;
+      $recovery_saved = false;
+    }
+
+    if ( $recovery_saved && ! $recovering ) {
+      $storage->purge_pending(time() - 7 * DAY_IN_SECONDS);
+    }
+    self::schedule(time() + ($recovery_saved && $recovering ? MINUTE_IN_SECONDS : HOUR_IN_SECONDS));
+  }
+
+  private static function apply_pending_barcode( $storage, $account, $barcode )
+  {
+    $events = $storage->pending($account, $barcode);
+    if ( false === $events ) {
+      throw new \RuntimeException('Tracking pending events could not be read.');
+    }
+    if ( empty($events) ) {
+      return;
+    }
+    $merged = self::merge_stored_history($storage, $account, $barcode, $events);
+    if ( false === $merged ) {
+      throw new \RuntimeException('Tracking state could not be saved.');
+    }
+    if ( true === $merged ) {
+      $last = end($events);
+      if ( ! $storage->delete_pending_through($account, $barcode, $last['eventId']) ) {
+        throw new \RuntimeException('Tracking pending events could not be saved.');
+      }
+    }
+  }
+
+  /** Return whether recovery warrants another sync in one minute. */
+  private static function recover_pending_links( $storage, $account, &$sync, $defer )
+  {
+    $activation = get_option(self::LINK_RECOVERY_OPTION, '');
+    if ( ! is_string($activation) || '' === $activation ) {
+      return false;
+    }
+    $progress = $sync['link_recovery'] ?? array();
+    if ( $activation !== ($progress['activation'] ?? null) ) {
+      // Limit the scan to events already received when recovery starts.
+      $progress = array('activation' => $activation, 'through' => time(), 'after' => '');
+    } elseif ( ! empty($progress['complete']) ) {
+      return false;
+    }
+    if ( $defer ) {
+      $sync['link_recovery'] = $progress;
+      return ($progress['failures'] ?? 0) < self::LINK_RECOVERY_FAILURE_LIMIT;
+    }
+    try {
+      if ( ! isset($progress['after'], $progress['through']) || ! is_int($progress['through']) ) {
+        throw new \RuntimeException('Tracking recovery has invalid saved progress.');
+      }
+      $barcodes = $storage->unlinked_pending_barcodes($account, $progress['after'], $progress['through'], self::LINKS_BATCH_SIZE);
+      if ( false === $barcodes ) {
+        throw new \RuntimeException('Tracking recovery candidates could not be read.');
+      }
+      if ( ! empty($barcodes) ) {
+        self::link_pending_to_orders($storage, $account, $barcodes);
+        $progress['after'] = end($barcodes);
+      }
+    } catch ( \Throwable $e ) {
+      $failures = max(0, (int) ($progress['failures'] ?? 0));
+      $progress['failures'] = $failures < self::LINK_RECOVERY_FAILURE_LIMIT ? $failures + 1 : self::LINK_RECOVERY_FAILURE_LIMIT;
+      $sync['link_recovery'] = $progress;
+      return $progress['failures'] < self::LINK_RECOVERY_FAILURE_LIMIT;
+    }
+    unset($progress['failures']);
+    $progress['complete'] = count($barcodes) < self::LINKS_BATCH_SIZE;
+    $sync['link_recovery'] = $progress;
+    return ! $progress['complete'];
+  }
+
+  private static function link_pending_to_orders( $storage, $account, $barcodes )
+  {
+    global $wpdb;
+    $keys = OmnivaLt_Core::get_configs('meta_keys');
+    $meta_key = $keys['barcodes'] ?? '';
+    if ( ! is_string($meta_key) || '' === $meta_key ) {
+      throw new \RuntimeException('Tracking barcode metadata is unavailable.');
+    }
+    $orders = $storage->order_candidates_for_barcodes($barcodes, $meta_key, OmnivaLt_Wc::is_using_hpos());
+    if ( false === $orders ) {
+      throw new \RuntimeException('Tracking recovery orders could not be queried.');
+    }
+    foreach ( $orders as $order_id ) {
+      if ( ! self::with_order_lock((int) $order_id, function() use ($storage, $order_id, $meta_key, $barcodes, $wpdb) {
+        $order = wc_get_order((int) $order_id);
+        if ( '' !== $wpdb->last_error ) {
+          return false;
+        }
+        if ( ! $order instanceof WC_Order || 'shop_order' !== $order->get_type() ) {
+          return true;
+        }
+        $stored = self::read_barcode_meta($order, $meta_key);
+        if ( false === $stored ) {
+          return false;
+        }
+        $matches = array_intersect($barcodes, array_map(array('OmnivaLt_Tracking_Storage', 'normalize_barcode'), $stored));
+        foreach ( $matches as $barcode ) {
+          if ( ! $storage->link((int) $order_id, $barcode) ) {
+            return false;
+          }
+        }
+        return true;
+      }) ) {
+        throw new \RuntimeException('Tracking recovery links could not be saved.');
+      }
+    }
+    foreach ( $barcodes as $barcode ) {
+      $linked = $storage->has_link($barcode);
+      if ( false === $linked ) {
+        throw new \RuntimeException('Tracking recovery links could not be read.');
+      }
+      if ( true === $linked ) {
+        self::apply_pending_barcode($storage, $account, $barcode);
+      }
     }
   }
 
@@ -705,13 +826,109 @@ class OmnivaLt_Tracking_Sync
     if ( false === $id || ! is_string($event['eventCode']) || '' === $event['eventCode'] ) {
       return false;
     }
-    return array(
+    $normalized = array(
       'event_id' => $id,
       'event_code' => $event['eventCode'],
-      'event_name' => isset($event['eventName']) && is_string($event['eventName']) ? $event['eventName'] : '',
       'event_date' => isset($event['eventDate']) && is_string($event['eventDate']) ? $event['eventDate'] : '',
       'location_name' => isset($event['location']['locationName']) && is_string($event['location']['locationName']) ? $event['location']['locationName'] : '',
     );
+    if ( ! self::is_known_event_code($event['eventCode']) ) {
+      $normalized['event_name'] = isset($event['eventName']) && is_string($event['eventName']) ? $event['eventName'] : '';
+    }
+    return $normalized;
+  }
+
+  private static function event_catalog(): array
+  {
+    // Resolve translations only when displaying an event in the current locale.
+    static $labels = null;
+    if ( null === $labels ) {
+      $labels = array(
+        'CARGO_SHIPMENT_ARRIVED_TO_CUSTOMS_CLEARANCE_HUB' => static fn() => __('Shipment arrived to custom clearance hub', 'omnivalt'),
+        'CARGO_SHIPMENT_ARRIVED_TO_TRANSIT_HUB' => static fn() => __('Shipment arrived to transit hub', 'omnivalt'),
+        'CARGO_SHIPMENT_ARRIVING_TO_DESTINATION_COUNTRY' => static fn() => __('Shipment arriving to destination country', 'omnivalt'),
+        'CARGO_SHIPMENT_DEPARTED_FROM_TRANSIT_HUB' => static fn() => __('Shipment has left the transit hub and is moving forward', 'omnivalt'),
+        'CARGO_SHIPMENT_HANDED_TO_LAST_MILE' => static fn() => __('Shipment handed over to last mile', 'omnivalt'),
+        'CARGO_SHIPMENT_HANDOVER_FROM_LINEHAUL_EVENT' => static fn() => __('Shipment handover from linehaul', 'omnivalt'),
+        'CARGO_SHIPMENT_IN_TRANSIT_TO_DESTINATION_COUNTRY' => static fn() => __('Shipment in transit to destination country', 'omnivalt'),
+        'CARGO_SHIPMENT_NOT_ARRIVED_IN_BAG_EVENT' => static fn() => __('Shipment not arrived in bag', 'omnivalt'),
+        'TRT_COURIER_CALLED_TO_RECEIVER' => static fn() => __('Courier has reached out to the recipient for delivery', 'omnivalt'),
+        'TRT_COURIER_PRE_DELIVERY_RECIPIENT_NOTIFICATION' => static fn() => __('A notification of courier arrival has been sent', 'omnivalt'),
+        'TRT_SHIPMENT_ARRIVAL_CUSTOMS_NOTIFICATION' => static fn() => __('A notification of shipment arrival to customs has been sent', 'omnivalt'),
+        'TRT_SHIPMENT_ARRIVAL_PM_NOTIFICATION' => static fn() => __('A notification of shipment arrival has been sent', 'omnivalt'),
+        'TRT_SHIPMENT_ARRIVAL_PO_NOTIFICATION' => static fn() => __('Notification of shipment arrival has been sent', 'omnivalt'),
+        'TRT_SHIPMENT_ARRIVED_TO_FINAL_PO' => static fn() => __('Shipment is ready for pickup at the post office', 'omnivalt'),
+        'TRT_SHIPMENT_ARRIVED_TO_PO' => static fn() => __('Shipment has arrived at a postal facility for further processing', 'omnivalt'),
+        'TRT_SHIPMENT_CANCELLED' => static fn() => __('Shipment has been cancelled', 'omnivalt'),
+        'TRT_SHIPMENT_CD_ADD_PAYMENT_NOTIFICATION' => static fn() => __('A notification of additional payment for customs declaration has been sent', 'omnivalt'),
+        'TRT_SHIPMENT_CD_ADD_PAYMENT_REMINDER_NOTIFICATION' => static fn() => __('Reminder of additional payment for a customs declaration', 'omnivalt'),
+        'TRT_SHIPMENT_CD_REMINDER_NOTIFICATION' => static fn() => __('Customs notification has been resent', 'omnivalt'),
+        'TRT_SHIPMENT_COURIER_DELIVERY_CANCELLED' => static fn() => __('Courier delivery has been cancelled', 'omnivalt'),
+        'TRT_SHIPMENT_COURIER_DELIVERY_STARTED' => static fn() => __('The shipment has been handed over to the courier', 'omnivalt'),
+        'TRT_SHIPMENT_DECLARATION_CANCELLED' => static fn() => __('Shipment declaration has been cancelled', 'omnivalt'),
+        'TRT_SHIPMENT_DELIVERED' => static fn() => __('Shipment delivered', 'omnivalt'),
+        'TRT_SHIPMENT_DELIVERY_PARTNER_BARCODE_ASSIGNED' => static fn() => __('Delivery partner barcode assigned to shipment', 'omnivalt'),
+        'TRT_SHIPMENT_DEPARTED_FROM_PM' => static fn() => __('Shipment departed from parcel machine', 'omnivalt'),
+        'TRT_SHIPMENT_DOC_RETURN_SENDER' => static fn() => __('Shipment document returned to sender', 'omnivalt'),
+        'TRT_SHIPMENT_EDA' => static fn() => __('Held at inward Office of Exchange', 'omnivalt'),
+        'TRT_SHIPMENT_EDB' => static fn() => __('Shipment is under customs review', 'omnivalt'),
+        'TRT_SHIPMENT_EDC' => static fn() => __('Shipment released from the customs and is moving forward', 'omnivalt'),
+        'TRT_SHIPMENT_EDD' => static fn() => __('Shipment is being processed at sorting center', 'omnivalt'),
+        'TRT_SHIPMENT_EDE' => static fn() => __('Item out of sorting centre', 'omnivalt'),
+        'TRT_SHIPMENT_EDF' => static fn() => __('Shipment is on hold at the delivery depot', 'omnivalt'),
+        'TRT_SHIPMENT_EDG' => static fn() => __('Shipment is on its way for final delivery', 'omnivalt'),
+        'TRT_SHIPMENT_EDH' => static fn() => __('Shipment is ready for pickup at the post office', 'omnivalt'),
+        'TRT_SHIPMENT_EDX' => static fn() => __('Import process terminated', 'omnivalt'),
+        'TRT_SHIPMENT_EMA' => static fn() => __('Shipment has been posted by the sender or collected by the postal service', 'omnivalt'),
+        'TRT_SHIPMENT_EMB' => static fn() => __('Arrival at outward Office of Exchange', 'omnivalt'),
+        'TRT_SHIPMENT_EMC' => static fn() => __('Shipment is on the way to the destination country', 'omnivalt'),
+        'TRT_SHIPMENT_EMD' => static fn() => __('Arrival to destination country', 'omnivalt'),
+        'TRT_SHIPMENT_EME' => static fn() => __('Shipment is being held by customs for further inspection', 'omnivalt'),
+        'TRT_SHIPMENT_EMF' => static fn() => __('Departure from inward Office of Exchange', 'omnivalt'),
+        'TRT_SHIPMENT_EMG' => static fn() => __('Shipment has reached the postal facility for further sorting', 'omnivalt'),
+        'TRT_SHIPMENT_EMH' => static fn() => __('Delivery attempt failed', 'omnivalt'),
+        'TRT_SHIPMENT_EMI' => static fn() => __('Shipment delivered', 'omnivalt'),
+        'TRT_SHIPMENT_EMJ' => static fn() => __('Shipment has reached the transit processing center', 'omnivalt'),
+        'TRT_SHIPMENT_EXX' => static fn() => __('Export cancellation', 'omnivalt'),
+        'TRT_SHIPMENT_FAILED_DELIVERY_ATTEMPT' => static fn() => __('Delivery attempt made', 'omnivalt'),
+        'TRT_SHIPMENT_HANDOVER_TO_PM' => static fn() => __('Sender has placed the shipment in the parcel machine', 'omnivalt'),
+        'TRT_SHIPMENT_HANDOVER_TO_PO' => static fn() => __('Shipment has been handed over to the post office for processing', 'omnivalt'),
+        'TRT_SHIPMENT_MEASURED' => static fn() => __('Shipment measured', 'omnivalt'),
+        'TRT_SHIPMENT_MISSING_IN_PM' => static fn() => __('Shipment is missing from the parcel machine, please check with support', 'omnivalt'),
+        'TRT_SHIPMENT_MOVEMENT_RESTORED' => static fn() => __('Shipment movement restored', 'omnivalt'),
+        'TRT_SHIPMENT_MOVEMENT_STOPPED' => static fn() => __('Shipment movement stopped', 'omnivalt'),
+        'TRT_SHIPMENT_PICKED_UP_BY_COURIER' => static fn() => __('The courier has picked up the shipment', 'omnivalt'),
+        'TRT_SHIPMENT_PREDECLARED_MISSING' => static fn() => __('Predeclared shipment is missing', 'omnivalt'),
+        'TRT_SHIPMENT_RECIPIENT_CONTACT_UPDATED' => static fn() => __('Recipient contact details updated', 'omnivalt'),
+        'TRT_SHIPMENT_RECIPIENT_NOTIFICATION_EVENT' => static fn() => __('Recipient has been notified', 'omnivalt'),
+        'TRT_SHIPMENT_REDIRECTION' => static fn() => __('Shipment has been redirected to a different location', 'omnivalt'),
+        'TRT_SHIPMENT_REGISTERED' => static fn() => __('Shipment registered. Shipment has not been handed over to Omniva', 'omnivalt'),
+        'TRT_SHIPMENT_REGISTERED_IN_OMNIVA' => static fn() => __('Shipment registered', 'omnivalt'),
+        'TRT_SHIPMENT_RELEASED_FROM_CUSTOMS' => static fn() => __('Shipment released from the customs and is on the way', 'omnivalt'),
+        'TRT_SHIPMENT_REMINDER_PM_NOTIFICATION' => static fn() => __('A notification of shipment arrival has been resent', 'omnivalt'),
+        'TRT_SHIPMENT_REMINDER_PO_NOTIFICATION' => static fn() => __('A notification of shipment arrival has been resent', 'omnivalt'),
+        'TRT_SHIPMENT_RETURN' => static fn() => __('Shipment is being returned to the sender', 'omnivalt'),
+        'TRT_SHIPMENT_RETURN_CANCELLED' => static fn() => __('Shipment return has been cancelled', 'omnivalt'),
+        'TRT_SHIPMENT_RETURNED_BY_CUSTOMER' => static fn() => __('Shipment is being returned via Omniva', 'omnivalt'),
+        'TRT_SHIPMENT_STORED_IN_PM' => static fn() => __('Shipment is ready for collection from the parcel machine', 'omnivalt'),
+        'TRT_SHIPMENT_TAKEN_TO_CUSTOMS' => static fn() => __('Shipment has been sent for customs clearance', 'omnivalt'),
+      );
+    }
+    return $labels;
+  }
+
+  public static function is_known_event_code( string $code ): bool
+  {
+    return isset(self::event_catalog()[$code]);
+  }
+
+  public static function event_label( $code ): ?string
+  {
+    if ( ! is_string($code) ) {
+      return null;
+    }
+    $translate = self::event_catalog()[$code] ?? null;
+    return null === $translate ? null : $translate();
   }
 
   private static function reduce_event( $state, $code )
@@ -724,14 +941,17 @@ class OmnivaLt_Tracking_Sync
       unset($state['warnings']['missing']);
     }
 
-    if ( 'TRT_SHIPMENT_RETURN' === $code ) {
+    if ( in_array($code, array('TRT_SHIPMENT_RETURN', 'TRT_SHIPMENT_RETURNED_BY_CUSTOMER'), true) ) {
       $state['returning'] = true;
-      $state['shipment_status'] = 'returning';
+      $state['shipment_status'] = 'TRT_SHIPMENT_RETURNED_BY_CUSTOMER' === $code ? 'returned' : 'returning';
       $state['warnings'] = array();
     } elseif ( in_array($code, array('TRT_SHIPMENT_DELIVERED', 'TRT_SHIPMENT_EMI'), true) ) {
       $state['shipment_status'] = ! empty($state['returning']) ? 'returned' : 'delivered';
       $state['warnings'] = array();
-    } elseif ( 'TRT_SHIPMENT_CANCELLED' === $code ) {
+    } elseif ( in_array($code, array('TRT_SHIPMENT_CANCELLED', 'TRT_SHIPMENT_RETURN_CANCELLED'), true) ) {
+      if ( 'TRT_SHIPMENT_RETURN_CANCELLED' === $code ) {
+        unset($state['returning']);
+      }
       $state['shipment_status'] = 'cancelled';
       $state['warnings'] = array();
     } elseif ( 'TRT_SHIPMENT_MOVEMENT_STOPPED' === $code ) {

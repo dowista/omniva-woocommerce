@@ -81,9 +81,11 @@ class OmnivaLt_Tracking_Storage
       'eventId' => $id,
       'eventCode' => $event['eventCode'],
       'shipmentBarcode' => $barcode,
-      'eventName' => isset($event['eventName']) && is_string($event['eventName']) ? $event['eventName'] : '',
       'eventDate' => isset($event['eventDate']) && is_string($event['eventDate']) ? $event['eventDate'] : '',
     );
+    if ( ! OmnivaLt_Tracking_Sync::is_known_event_code($event['eventCode']) ) {
+      $data['eventName'] = isset($event['eventName']) && is_string($event['eventName']) ? $event['eventName'] : '';
+    }
     if ( isset($event['location']['locationName']) && is_string($event['location']['locationName']) ) {
       $data['location'] = array('locationName' => $event['location']['locationName']);
     }
@@ -130,6 +132,41 @@ class OmnivaLt_Tracking_Storage
       "SELECT DISTINCT p.barcode FROM {$this->pending_table} p INNER JOIN {$this->links_table} l ON p.barcode = l.barcode WHERE p.account = %s LIMIT 100",
       $account
     ));
+    return '' === $this->db->last_error && is_array($rows) ? $rows : false;
+  }
+
+  public function unlinked_pending_barcodes( $account, $after, $through, $limit )
+  {
+    if ( ! $this->valid_account($account) || ('' !== $after && ! self::valid_barcode($after)) ) {
+      return false;
+    }
+    $rows = $this->db->get_col($this->db->prepare(
+      "SELECT DISTINCT p.barcode FROM {$this->pending_table} p
+      WHERE p.account = %s AND p.barcode > %s AND p.received <= %d
+        AND NOT EXISTS (SELECT 1 FROM {$this->links_table} l WHERE l.barcode = p.barcode)
+      ORDER BY p.barcode LIMIT %d",
+      $account, $after, $through, $limit
+    ));
+    return '' === $this->db->last_error && is_array($rows) ? $rows : false;
+  }
+
+  public function order_candidates_for_barcodes( $barcodes, $meta_key, $hpos )
+  {
+    if ( empty($barcodes) ) {
+      return array();
+    }
+    $table = self::sql_identifier($hpos ? $this->db->prefix . 'wc_orders_meta' : $this->db->postmeta);
+    $owner = $hpos ? 'order_id' : 'post_id';
+    $exact = implode(',', array_fill(0, count($barcodes), '%s'));
+    $serialized = implode(' OR ', array_fill(0, count($barcodes), 'UPPER(meta_value) LIKE %s'));
+    $patterns = array();
+    foreach ( $barcodes as $barcode ) {
+      // The authoritative match is checked through WooCommerce before writing a link.
+      $patterns[] = '%' . $this->db->esc_like('S:' . strlen($barcode) . ':"' . $barcode . '";') . '%';
+    }
+    $sql = "SELECT DISTINCT {$owner} FROM {$table} WHERE meta_key = %s
+      AND (UPPER(meta_value) IN ({$exact}) OR {$serialized})";
+    $rows = $this->db->get_col($this->db->prepare($sql, array_merge(array($meta_key), $barcodes, $patterns)));
     return '' === $this->db->last_error && is_array($rows) ? $rows : false;
   }
 
