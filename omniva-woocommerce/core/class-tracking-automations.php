@@ -1,0 +1,827 @@
+<?php
+class OmnivaLt_Tracking_Automations
+{
+  const ACTIONS_KEY = 'tracking_actions';
+  const ALERT_BATCHES_KEY = 'tracking_alert_batches';
+  const ALERTS_HOOK = 'omnivalt_tracking_send_alerts';
+  private const PROTECTED_ORDER_STATUSES = array('cancelled', 'refunded', 'failed');
+  private const STATUS_RETRY_DELAYS = array(300, 1800, 7200);
+  private const ALERT_RETRY_DELAYS = array(300, 1800, 7200, 21600);
+  private const ALERT_SEND_LIMIT = 10;
+  private const ALERT_TIME_BUDGET = 20;
+
+  public static function alerts_enabled( $settings )
+  {
+    if ( ! is_array($settings) ) {
+      return false;
+    }
+    if ( array_key_exists('tracking_alerts_enabled', $settings) ) {
+      return 'yes' === $settings['tracking_alerts_enabled'];
+    }
+
+    // Preserve existing alert selections until the master switch is saved.
+    return 'yes' === ($settings['tracking_alert_returning'] ?? null)
+      || 'yes' === ($settings['tracking_alert_missing'] ?? null)
+      || 'yes' === ($settings['tracking_alert_stopped'] ?? null);
+  }
+
+  public static function default_rules()
+  {
+    $rules = array();
+    foreach ( array_keys(OmnivaLt_Tracking_Sync::status_labels()) as $status ) {
+      $rules[$status] = array('target' => '', 'scope' => 'delivered' === $status ? 'all' : 'any');
+    }
+    return $rules;
+  }
+
+  public static function normalize_rules( $value )
+  {
+    if ( is_string($value) ) {
+      $decoded = json_decode($value, true);
+      $value = is_array($decoded) ? $decoded : array();
+    }
+    if ( ! is_array($value) ) {
+      $value = array();
+    }
+
+    $order_statuses = OmnivaLt_Wc_Order::get_all_statuses();
+    $rules = self::default_rules();
+    foreach ( $rules as $status => $default_rule ) {
+      if ( ! isset($value[$status]) || ! is_array($value[$status]) ) {
+        continue;
+      }
+      $rule = $value[$status];
+      $target = isset($rule['target']) && is_string($rule['target']) ? sanitize_key($rule['target']) : '';
+      $scope = isset($rule['scope']) && is_string($rule['scope']) ? sanitize_key($rule['scope']) : $default_rule['scope'];
+      if ( '' !== $target && ! isset($order_statuses[$target]) ) {
+        $target = '';
+      }
+      if ( ! in_array($scope, array('any', 'all'), true) ) {
+        $scope = $default_rule['scope'];
+      }
+      $rules[$status] = array('target' => $target, 'scope' => $scope);
+    }
+    return $rules;
+  }
+
+  /** Queue actions before the corresponding tracking state is committed. */
+  public static function queue_transitions( $account_id, $transitions, &$sync = null )
+  {
+    if ( ! is_string($account_id) || 1 !== preg_match('/^[a-f0-9]{64}$/D', $account_id) || ! is_array($transitions) ) {
+      return false;
+    }
+    $settings = OmnivaLt_Core::get_settings();
+    $settings = is_array($settings) ? $settings : array();
+    $auto_enabled = isset($settings['tracking_auto_status_enabled']) && 'yes' === $settings['tracking_auto_status_enabled'];
+    $alerts_enabled = self::alerts_enabled($settings);
+    $rules = self::normalize_rules(isset($settings['tracking_status_rules']) ? $settings['tracking_status_rules'] : self::default_rules());
+    $storage = OmnivaLt_Tracking_Sync::storage();
+    $queued = array();
+
+    foreach ( $transitions as $transition ) {
+      if ( ! is_array($transition) ) {
+        continue;
+      }
+      $barcode = OmnivaLt_Tracking_Storage::normalize_barcode($transition['barcode'] ?? null);
+      $event_id_value = $transition['event_id'] ?? null;
+      $event_id = OmnivaLt_Tracking_Sync::event_id($event_id_value);
+      if ( false === $event_id && is_string($event_id_value) && 1 === preg_match('/^local-[a-f0-9]{32}$/D', $event_id_value) ) {
+        $event_id = $event_id_value;
+      }
+      $before = isset($transition['before']) && is_array($transition['before']) ? $transition['before'] : array();
+      $after = isset($transition['after']) && is_array($transition['after']) ? $transition['after'] : array();
+      if ( false === $barcode || false === $event_id ) {
+        continue;
+      }
+
+      $before_status = isset($before['shipment_status']) && is_string($before['shipment_status']) ? $before['shipment_status'] : '';
+      $after_status = isset($after['shipment_status']) && is_string($after['shipment_status']) ? $after['shipment_status'] : '';
+      $status_action = null;
+      if ( $auto_enabled && $after_status !== $before_status && isset($rules[$after_status]) && '' !== $rules[$after_status]['target'] ) {
+        $status_action = array(
+          'source' => $after_status,
+          'target' => $rules[$after_status]['target'],
+          'scope' => $rules[$after_status]['scope'],
+        );
+      }
+
+      $alert_types = $alerts_enabled ? self::transition_alerts($settings, $before, $after) : array();
+      if ( null === $status_action && empty($alert_types) ) {
+        continue;
+      }
+
+      $order_ids = $storage->order_ids_for_barcode($barcode);
+      if ( false === $order_ids ) {
+        return false;
+      }
+      foreach ( $order_ids as $order_id ) {
+        $order_id = (int) $order_id;
+        if ( $order_id < 1 ) {
+          continue;
+        }
+        $identity = array($order_id, $barcode, $event_id, $status_action, $alert_types);
+        $action_key = hash('sha256', wp_json_encode($identity));
+        $queued[$action_key] = array(
+          'order_id' => $order_id,
+          'barcode' => $barcode,
+          'event_id' => $event_id,
+          'status_action' => $status_action,
+          'status_done' => null === $status_action,
+          'alerts' => $alert_types,
+          'alerts_queued' => empty($alert_types),
+          'alerts_done' => empty($alert_types),
+        );
+      }
+    }
+
+    if ( empty($queued) ) {
+      return true;
+    }
+    $state = OmnivaLt_Tracking_Sync::update_state($account_id, function( $state ) use ( $queued ) {
+      if ( ! isset($state[self::ACTIONS_KEY]) || ! is_array($state[self::ACTIONS_KEY]) ) {
+        $state[self::ACTIONS_KEY] = array();
+      }
+      foreach ( $queued as $action_key => $action ) {
+        if ( ! isset($state[self::ACTIONS_KEY][$action_key]) ) {
+          $state[self::ACTIONS_KEY][$action_key] = $action;
+        }
+      }
+      return $state;
+    });
+    if ( false === $state ) {
+      return false;
+    }
+    $sync = $state;
+    return true;
+  }
+
+  public static function process_pending_status_actions( $storage, $account_id, &$sync )
+  {
+    if ( ! $storage instanceof OmnivaLt_Tracking_Storage || ! is_string($account_id) || ! is_array($sync) ) {
+      return false;
+    }
+    if ( empty($sync[self::ACTIONS_KEY]) || ! is_array($sync[self::ACTIONS_KEY]) ) {
+      return true;
+    }
+
+    $settings = OmnivaLt_Core::get_settings();
+    $auto_enabled = is_array($settings) && isset($settings['tracking_auto_status_enabled']) && 'yes' === $settings['tracking_auto_status_enabled'];
+    $order_statuses = OmnivaLt_Wc_Order::get_all_statuses();
+    $tracking_labels = OmnivaLt_Tracking_Sync::status_labels();
+    $now = time();
+    $updates = array();
+    $available = true;
+
+    foreach ( $sync[self::ACTIONS_KEY] as $action_key => $action ) {
+      if ( ! is_array($action) || ! empty($action['status_done']) || empty($action['status_action']) || ! is_array($action['status_action']) ) {
+        continue;
+      }
+      if ( isset($action['status_retry_at']) && (int) $action['status_retry_at'] > $now ) {
+        continue;
+      }
+      $outcome = $auto_enabled ? self::run_status_action($storage, $account_id, $action, $order_statuses, $tracking_labels) : 'done';
+      if ( false === $outcome ) {
+        // Tracking or order storage is unavailable; keep the progress made before this action.
+        $available = false;
+        break;
+      }
+      if ( 'done' === $outcome ) {
+        $updates[$action_key] = array('status_done' => true);
+      } elseif ( 'retry' === $outcome ) {
+        $updates[$action_key] = self::status_retry_update($action, $order_statuses, $now);
+      }
+    }
+
+    if ( ! empty($updates) ) {
+      $state = self::apply_action_updates($account_id, $updates);
+      if ( false === $state ) {
+        return false;
+      }
+      $sync = $state;
+    }
+    return $available;
+  }
+
+  /** @return string|false done, retry, or wait; false when tracking or order storage is unavailable. */
+  private static function run_status_action( $storage, $account_id, $action, $order_statuses, $tracking_labels )
+  {
+    global $wpdb;
+    $order_id = isset($action['order_id']) ? (int) $action['order_id'] : 0;
+    $barcode = OmnivaLt_Tracking_Storage::normalize_barcode($action['barcode'] ?? null);
+    $event_id = isset($action['event_id']) && is_string($action['event_id']) ? $action['event_id'] : '';
+    $rule = $action['status_action'];
+    $source = isset($rule['source']) && is_string($rule['source']) ? sanitize_key($rule['source']) : '';
+    $target = isset($rule['target']) && is_string($rule['target']) ? sanitize_key($rule['target']) : '';
+    $scope = isset($rule['scope']) && is_string($rule['scope']) ? sanitize_key($rule['scope']) : '';
+    if ( $order_id < 1 || false === $barcode || ! self::is_transition_event_id($event_id)
+      || ! isset($tracking_labels[$source]) || ! isset($order_statuses[$target]) || ! in_array($scope, array('any', 'all'), true) ) {
+      return 'done';
+    }
+
+    $barcodes = $storage->order_barcodes($order_id);
+    if ( false === $barcodes ) {
+      return false;
+    }
+    if ( empty($barcodes) ) {
+      return 'done';
+    }
+
+    $all_match = true;
+    $any_match = false;
+    $trigger_barcode_linked = false;
+    $trigger_transition_committed = false;
+    foreach ( $barcodes as $linked_barcode ) {
+      $linked_barcode = OmnivaLt_Tracking_Storage::normalize_barcode($linked_barcode);
+      if ( false === $linked_barcode ) {
+        $all_match = false;
+        continue;
+      }
+      $row = $storage->read($account_id, $linked_barcode);
+      if ( false === $row ) {
+        // A malformed state row affects only this action; a database error affects every action.
+        return '' !== $wpdb->last_error ? false : 'retry';
+      }
+      if ( $linked_barcode === $barcode ) {
+        $trigger_barcode_linked = true;
+        if ( is_array($row) ) {
+          $trigger_transition_committed = self::transition_is_committed($row['state'] ?? array(), $event_id);
+        }
+      }
+      $current_tracking_status = null === $row ? '' : (string) $row['shipment_status'];
+      $matches = $current_tracking_status === $source;
+      $any_match = $any_match || $matches;
+      $all_match = $all_match && $matches;
+    }
+
+    if ( ! $trigger_barcode_linked ) {
+      return 'done';
+    }
+    if ( ! $trigger_transition_committed ) {
+      // The action is queued before the state write so a failed write can be retried safely.
+      return 'wait';
+    }
+
+    $condition_met = 'all' === $scope ? $all_match : $any_match;
+    if ( ! $condition_met ) {
+      return 'done';
+    }
+
+    $target_slug = 0 === strpos($target, 'wc-') ? substr($target, 3) : $target;
+    $target_label = isset($order_statuses[$target]) ? wp_strip_all_tags($order_statuses[$target]) : $target_slug;
+    $source_label = wp_strip_all_tags($tracking_labels[$source]);
+    $note = sprintf(
+      __('Omniva tracking changed the order status to %1$s when shipment %2$s reached %3$s.', 'omnivalt'),
+      $target_label,
+      $barcode,
+      $source_label
+    );
+    $result = OmnivaLt_Wc_Order::update_status_unless($order_id, $target, self::PROTECTED_ORDER_STATUSES, sanitize_text_field($note));
+    if ( 'missing' === $result ) {
+      return '' !== $wpdb->last_error ? false : 'done';
+    }
+    // A different status after a successful update was set by another actor and is respected.
+    return 'failed' === $result ? 'retry' : 'done';
+  }
+
+  private static function status_retry_update( $action, $order_statuses, $now )
+  {
+    $attempts = max(0, (int) ($action['status_attempts'] ?? 0)) + 1;
+    if ( isset(self::STATUS_RETRY_DELAYS[$attempts - 1]) ) {
+      return array('status_attempts' => $attempts, 'status_retry_at' => $now + self::STATUS_RETRY_DELAYS[$attempts - 1]);
+    }
+    $order_id = isset($action['order_id']) ? (int) $action['order_id'] : 0;
+    $target = isset($action['status_action']['target']) && is_string($action['status_action']['target']) ? sanitize_key($action['status_action']['target']) : '';
+    if ( $order_id > 0 && isset($order_statuses[$target]) ) {
+      OmnivaLt_Wc_Order::add_note($order_id, sprintf(
+        __('Omniva tracking could not change the order status to %s. Change it manually if needed.', 'omnivalt'),
+        wp_strip_all_tags($order_statuses[$target])
+      ));
+    }
+    return array('status_done' => true, 'status_attempts' => $attempts);
+  }
+
+  /** Merge per-action changes into the latest stored queue; actions removed meanwhile stay removed. */
+  private static function apply_action_updates( $account_id, $updates )
+  {
+    return OmnivaLt_Tracking_Sync::update_state($account_id, function( $state ) use ( $updates ) {
+      foreach ( $updates as $action_key => $changes ) {
+        if ( isset($state[self::ACTIONS_KEY][$action_key]) && is_array($state[self::ACTIONS_KEY][$action_key]) ) {
+          $state[self::ACTIONS_KEY][$action_key] = array_merge($state[self::ACTIONS_KEY][$action_key], $changes);
+        }
+      }
+      self::prune_completed_actions($state);
+      return $state;
+    });
+  }
+
+  private static function is_transition_event_id( $event_id )
+  {
+    return is_string($event_id) && (1 === preg_match('/^[0-9]{1,32}$/D', $event_id)
+      || 1 === preg_match('/^local-[a-f0-9]{32}$/D', $event_id));
+  }
+
+  private static function transition_is_committed( $state, $event_id )
+  {
+    if ( ! is_array($state) || ! self::is_transition_event_id($event_id) ) {
+      return false;
+    }
+    if ( 1 === preg_match('/^local-[a-f0-9]{32}$/D', $event_id) ) {
+      return ! empty($state['registered_locally']);
+    }
+    if ( empty($state['events']) || ! is_array($state['events']) ) {
+      return false;
+    }
+    foreach ( $state['events'] as $event ) {
+      if ( is_array($event) && isset($event['event_id']) && is_string($event['event_id']) && $event['event_id'] === $event_id ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Batch alerts only for committed transitions whose shipment is still linked to the order. */
+  public static function queue_pending_alert_batches( $storage, $account_id, &$sync )
+  {
+    global $wpdb;
+    if ( ! $storage instanceof OmnivaLt_Tracking_Storage || ! is_string($account_id) || ! is_array($sync) ) {
+      return false;
+    }
+    $actions = isset($sync[self::ACTIONS_KEY]) && is_array($sync[self::ACTIONS_KEY]) ? $sync[self::ACTIONS_KEY] : array();
+    if ( empty($actions) ) {
+      return true;
+    }
+    $ready = array();
+    $available = true;
+
+    foreach ( $actions as $action_key => $action ) {
+      if ( ! is_array($action) || ! empty($action['alerts_queued']) || empty($action['alerts']) || ! is_array($action['alerts']) ) {
+        continue;
+      }
+      $order_id = isset($action['order_id']) ? (int) $action['order_id'] : 0;
+      $barcode = OmnivaLt_Tracking_Storage::normalize_barcode($action['barcode'] ?? null);
+      $event_id = isset($action['event_id']) && is_string($action['event_id']) ? $action['event_id'] : '';
+      if ( $order_id < 1 || false === $barcode ) {
+        $ready[$action_key] = array();
+        continue;
+      }
+      $linked = $storage->order_barcodes($order_id);
+      if ( false === $linked ) {
+        $available = false;
+        break;
+      }
+      if ( ! in_array($barcode, array_map(array('OmnivaLt_Tracking_Storage', 'normalize_barcode'), $linked), true) ) {
+        $ready[$action_key] = array();
+        continue;
+      }
+      $row = $storage->read($account_id, $barcode);
+      if ( false === $row && '' !== $wpdb->last_error ) {
+        $available = false;
+        break;
+      }
+      if ( false === $row ) {
+        // A malformed state cannot confirm the alert.
+        $ready[$action_key] = array();
+        continue;
+      }
+      if ( null === $row || ! self::transition_is_committed($row['state'], $event_id) ) {
+        continue;
+      }
+      $events = array();
+      foreach ( $action['alerts'] as $type ) {
+        if ( is_string($type) && isset(self::alert_labels()[$type]) ) {
+          $events[hash('sha256', $barcode . ':' . $type)] = array('barcode' => $barcode, 'type' => $type, 'event_id' => $event_id);
+        }
+      }
+      $ready[$action_key] = array('order_id' => $order_id, 'events' => $events);
+    }
+
+    if ( ! empty($ready) ) {
+      $state = OmnivaLt_Tracking_Sync::update_state($account_id, function( $state ) use ( $ready ) {
+        foreach ( $ready as $action_key => $batch ) {
+          if ( ! isset($state[self::ACTIONS_KEY][$action_key]) || ! is_array($state[self::ACTIONS_KEY][$action_key])
+            || ! empty($state[self::ACTIONS_KEY][$action_key]['alerts_queued']) ) {
+            continue;
+          }
+          if ( ! empty($batch['events']) ) {
+            if ( ! isset($state[self::ALERT_BATCHES_KEY]) || ! is_array($state[self::ALERT_BATCHES_KEY]) ) {
+              $state[self::ALERT_BATCHES_KEY] = array();
+            }
+            $order_id = $batch['order_id'];
+            if ( ! isset($state[self::ALERT_BATCHES_KEY][$order_id]['events']) || ! is_array($state[self::ALERT_BATCHES_KEY][$order_id]['events']) ) {
+              $state[self::ALERT_BATCHES_KEY][$order_id] = array('events' => array());
+            }
+            $state[self::ALERT_BATCHES_KEY][$order_id]['events'] = array_merge($state[self::ALERT_BATCHES_KEY][$order_id]['events'], $batch['events']);
+          }
+          $state[self::ACTIONS_KEY][$action_key]['alerts_queued'] = true;
+          $state[self::ACTIONS_KEY][$action_key]['alerts_done'] = true;
+        }
+        self::prune_completed_actions($state);
+        return $state;
+      });
+      if ( false === $state ) {
+        return false;
+      }
+      $sync = $state;
+    }
+    return $available;
+  }
+
+  /** Schedule the alert job for the earliest batch that is due. */
+  public static function schedule_pending_alerts( $sync )
+  {
+    if ( ! is_array($sync) || empty($sync[self::ALERT_BATCHES_KEY]) || ! is_array($sync[self::ALERT_BATCHES_KEY]) ) {
+      return;
+    }
+    $now = time();
+    $due = PHP_INT_MAX;
+    foreach ( $sync[self::ALERT_BATCHES_KEY] as $batch ) {
+      $due = min($due, is_array($batch) && isset($batch['next_attempt']) ? max($now, (int) $batch['next_attempt']) : $now);
+    }
+    self::schedule_alert_job($due);
+  }
+
+  private static function schedule_alert_job( $timestamp )
+  {
+    if ( ! function_exists('as_schedule_single_action') ) {
+      return;
+    }
+    try {
+      $next = function_exists('as_next_scheduled_action')
+        ? as_next_scheduled_action(self::ALERTS_HOOK, array(), OmnivaLt_Tracking_Sync::GROUP)
+        : false;
+      if ( is_int($next) && $next <= $timestamp ) {
+        return;
+      }
+      as_schedule_single_action($timestamp, self::ALERTS_HOOK, array(), OmnivaLt_Tracking_Sync::GROUP);
+    } catch ( \Throwable $e ) {
+      // Each tracking sync schedules the job again while batches remain.
+    }
+  }
+
+  /** Action Scheduler callback; sends a bounded number of order alert batches. */
+  public static function run_alert_job()
+  {
+    global $wpdb;
+    $account = OmnivaLt_Tracking_Sync::account();
+    if ( ! $account ) {
+      return;
+    }
+    $lock = 'omnivalt-tracking-alerts-' . substr(hash('sha256', $wpdb->prefix . $account['id']), 0, 32);
+    try {
+      $completed = OmnivaLt_Tracking_Sync::storage()->with_lock($lock, 0, function() use ( $account ) {
+        self::send_alert_batches($account['id']);
+        return true;
+      });
+    } catch ( \Throwable $e ) {
+      $completed = false;
+    }
+    if ( true !== $completed ) {
+      self::schedule_alert_job(time() + MINUTE_IN_SECONDS);
+    }
+  }
+
+  private static function send_alert_batches( $account_id )
+  {
+    global $wpdb;
+    $state = OmnivaLt_Tracking_Sync::read_state($account_id);
+    $batches = isset($state[self::ALERT_BATCHES_KEY]) && is_array($state[self::ALERT_BATCHES_KEY]) ? $state[self::ALERT_BATCHES_KEY] : array();
+    if ( empty($batches) ) {
+      return;
+    }
+    $settings = OmnivaLt_Core::get_settings();
+    if ( ! is_array($settings) ) {
+      self::schedule_alert_job(time() + HOUR_IN_SECONDS);
+      return;
+    }
+    if ( array_key_exists('tracking_alerts_enabled', $settings) && ! self::alerts_enabled($settings) ) {
+      OmnivaLt_Tracking_Sync::update_state($account_id, function( $state ) {
+        unset($state[self::ALERT_BATCHES_KEY]);
+        return $state;
+      });
+      return;
+    }
+    $recipient = self::tracking_alert_recipients($settings);
+    if ( '' === $recipient ) {
+      self::schedule_alert_job(time() + HOUR_IN_SECONDS);
+      return;
+    }
+
+    $storage = OmnivaLt_Tracking_Sync::storage();
+    $now = time();
+    $deadline = $now + self::ALERT_TIME_BUDGET;
+    $sent = 0;
+    foreach ( $batches as $batch_key => $batch ) {
+      if ( $sent >= self::ALERT_SEND_LIMIT || time() >= $deadline ) {
+        self::schedule_alert_job(time());
+        return;
+      }
+      $order_id = (int) $batch_key;
+      $events = is_array($batch) && isset($batch['events']) && is_array($batch['events']) ? $batch['events'] : array();
+      if ( is_array($batch) && isset($batch['sending']) ) {
+        // The job lock excludes a concurrent sender, so a claim left by an earlier job is resolved as
+        // sent: an accepted alert must not be sent twice.
+        $claimed = isset($batch['sending']['events']) && is_array($batch['sending']['events']) ? $batch['sending']['events'] : array();
+        if ( false === self::finish_alert_events($account_id, $batch_key, $claimed) ) {
+          self::schedule_alert_job(time() + MINUTE_IN_SECONDS);
+          return;
+        }
+        continue;
+      }
+      if ( $order_id < 1 || empty($events) ) {
+        if ( false === self::finish_alert_events($account_id, $batch_key, $events) ) {
+          self::schedule_alert_job(time() + MINUTE_IN_SECONDS);
+          return;
+        }
+        continue;
+      }
+      if ( isset($batch['next_attempt']) && (int) $batch['next_attempt'] > $now ) {
+        continue;
+      }
+      $current = self::current_alert_events($storage, $account_id, $order_id, $events);
+      if ( false === $current ) {
+        self::schedule_alert_job(time() + HOUR_IN_SECONDS);
+        return;
+      }
+      $order = empty($current) ? false : OmnivaLt_Wc_Order::get_order($order_id);
+      if ( ! empty($current) && ! $order ) {
+        if ( '' !== $wpdb->last_error ) {
+          self::schedule_alert_job(time() + HOUR_IN_SECONDS);
+          return;
+        }
+        $current = array();
+      }
+      if ( empty($current) ) {
+        if ( false === self::finish_alert_events($account_id, $batch_key, $events) ) {
+          self::schedule_alert_job(time() + MINUTE_IN_SECONDS);
+          return;
+        }
+        continue;
+      }
+      $claim = self::claim_alert_batch($account_id, $batch_key, $events);
+      if ( null === $claim ) {
+        continue;
+      }
+      if ( false === $claim ) {
+        self::schedule_alert_job(time() + MINUTE_IN_SECONDS);
+        return;
+      }
+      $sent++;
+      try {
+        $email = new OmnivaLt_Emails();
+        $delivered = $email->send_tracking_alert($order, $recipient, array_values($current));
+      } catch ( \Throwable $e ) {
+        $delivered = false;
+      }
+      $recorded = $delivered
+        ? self::finish_alert_events($account_id, $batch_key, $events)
+        : self::defer_alert_batch($account_id, $batch_key, $events, $now);
+      if ( false === $recorded ) {
+        // The claim stays stored, so the next job resolves this batch without sending it again.
+        self::schedule_alert_job(time() + MINUTE_IN_SECONDS);
+        return;
+      }
+    }
+    self::schedule_pending_alerts(OmnivaLt_Tracking_Sync::read_state($account_id));
+  }
+
+  /**
+   * Keep only alerts whose shipment is still linked to the order and still in the alerted state.
+   *
+   * @return array|false Alert events keyed like the batch, or false when tracking storage is unavailable.
+   */
+  private static function current_alert_events( $storage, $account_id, $order_id, $events )
+  {
+    global $wpdb;
+    $linked = $storage->order_barcodes($order_id);
+    if ( false === $linked ) {
+      return false;
+    }
+    $linked = array_map(array('OmnivaLt_Tracking_Storage', 'normalize_barcode'), $linked);
+    $rows = array();
+    $current = array();
+    foreach ( $events as $event_key => $event ) {
+      if ( ! is_array($event) ) {
+        continue;
+      }
+      $barcode = OmnivaLt_Tracking_Storage::normalize_barcode($event['barcode'] ?? null);
+      $type = isset($event['type']) && is_string($event['type']) ? $event['type'] : '';
+      if ( false === $barcode || ! isset(self::alert_labels()[$type]) || ! in_array($barcode, $linked, true) ) {
+        continue;
+      }
+      if ( ! array_key_exists($barcode, $rows) ) {
+        $row = $storage->read($account_id, $barcode);
+        if ( false === $row && '' !== $wpdb->last_error ) {
+          return false;
+        }
+        $rows[$barcode] = is_array($row) ? $row : null;
+      }
+      if ( self::alert_is_active($rows[$barcode], $type) ) {
+        $current[$event_key] = array('barcode' => $barcode, 'type' => $type);
+      }
+    }
+    return $current;
+  }
+
+  /** The shipment status is stored in its own column, outside the state JSON. */
+  private static function alert_is_active( $row, $type )
+  {
+    if ( ! is_array($row) ) {
+      return false;
+    }
+    if ( 'returning' === $type ) {
+      return isset($row['shipment_status']) && 'returning' === $row['shipment_status'];
+    }
+    $warnings = isset($row['state']['warnings']) && is_array($row['state']['warnings']) ? $row['state']['warnings'] : array();
+    return ! empty($warnings[$type]);
+  }
+
+  /**
+   * Store the events about to be sent before the mailer is called.
+   *
+   * @return bool|null True when claimed, null when the batch is gone, false when the claim was not saved.
+   */
+  private static function claim_alert_batch( $account_id, $batch_key, $events )
+  {
+    $claimed = false;
+    $state = OmnivaLt_Tracking_Sync::update_state($account_id, function( $state ) use ( $batch_key, $events, &$claimed ) {
+      if ( ! isset($state[self::ALERT_BATCHES_KEY][$batch_key]) || ! is_array($state[self::ALERT_BATCHES_KEY][$batch_key]) ) {
+        return $state;
+      }
+      $state[self::ALERT_BATCHES_KEY][$batch_key]['sending'] = array('events' => $events);
+      $claimed = true;
+      return $state;
+    });
+    if ( false === $state ) {
+      return false;
+    }
+    return $claimed ? true : null;
+  }
+
+  /** Remove the processed events; events merged into the batch after it was read stay queued. */
+  private static function finish_alert_events( $account_id, $batch_key, $events )
+  {
+    return OmnivaLt_Tracking_Sync::update_state($account_id, function( $state ) use ( $batch_key, $events ) {
+      self::remove_alert_events($state, $batch_key, $events);
+      return $state;
+    });
+  }
+
+  private static function defer_alert_batch( $account_id, $batch_key, $events, $now )
+  {
+    return OmnivaLt_Tracking_Sync::update_state($account_id, function( $state ) use ( $batch_key, $events, $now ) {
+      if ( ! isset($state[self::ALERT_BATCHES_KEY][$batch_key]) || ! is_array($state[self::ALERT_BATCHES_KEY][$batch_key]) ) {
+        return $state;
+      }
+      unset($state[self::ALERT_BATCHES_KEY][$batch_key]['sending']);
+      $attempts = max(0, (int) ($state[self::ALERT_BATCHES_KEY][$batch_key]['attempts'] ?? 0)) + 1;
+      if ( ! isset(self::ALERT_RETRY_DELAYS[$attempts - 1]) ) {
+        // Give up only on the attempted events; events merged meanwhile get their own attempts.
+        self::remove_alert_events($state, $batch_key, $events);
+        return $state;
+      }
+      $state[self::ALERT_BATCHES_KEY][$batch_key]['attempts'] = $attempts;
+      $state[self::ALERT_BATCHES_KEY][$batch_key]['next_attempt'] = $now + self::ALERT_RETRY_DELAYS[$attempts - 1];
+      return $state;
+    });
+  }
+
+  private static function remove_alert_events( &$state, $batch_key, $events )
+  {
+    if ( ! isset($state[self::ALERT_BATCHES_KEY]) || ! is_array($state[self::ALERT_BATCHES_KEY])
+      || ! array_key_exists($batch_key, $state[self::ALERT_BATCHES_KEY]) ) {
+      return;
+    }
+    $batch = $state[self::ALERT_BATCHES_KEY][$batch_key];
+    if ( is_array($batch) && isset($batch['events']) && is_array($batch['events']) ) {
+      foreach ( $events as $event_key => $event ) {
+        if ( isset($batch['events'][$event_key]) && $batch['events'][$event_key] === $event ) {
+          unset($batch['events'][$event_key]);
+        }
+      }
+    }
+    if ( ! is_array($batch) || empty($batch['events']) || ! is_array($batch['events']) ) {
+      unset($state[self::ALERT_BATCHES_KEY][$batch_key]);
+    } else {
+      unset($batch['attempts'], $batch['next_attempt'], $batch['sending']);
+      $state[self::ALERT_BATCHES_KEY][$batch_key] = $batch;
+    }
+    if ( empty($state[self::ALERT_BATCHES_KEY]) ) {
+      unset($state[self::ALERT_BATCHES_KEY]);
+    }
+  }
+
+  private static function transition_alerts( $settings, $before, $after )
+  {
+    $alerts = array();
+    $before_status = isset($before['shipment_status']) && is_string($before['shipment_status']) ? $before['shipment_status'] : '';
+    $after_status = isset($after['shipment_status']) && is_string($after['shipment_status']) ? $after['shipment_status'] : '';
+    $before_warnings = isset($before['warnings']) && is_array($before['warnings']) ? $before['warnings'] : array();
+    $after_warnings = isset($after['warnings']) && is_array($after['warnings']) ? $after['warnings'] : array();
+
+    if ( 'returning' !== $before_status && 'returning' === $after_status && ! empty($settings['tracking_alert_returning']) && 'yes' === $settings['tracking_alert_returning'] ) {
+      $alerts[] = 'returning';
+    }
+    foreach ( array('missing', 'stopped') as $warning ) {
+      $setting_key = 'tracking_alert_' . $warning;
+      if ( empty($before_warnings[$warning]) && ! empty($after_warnings[$warning]) && ! empty($settings[$setting_key]) && 'yes' === $settings[$setting_key] ) {
+        $alerts[] = $warning;
+      }
+    }
+    return $alerts;
+  }
+
+  private static function tracking_alert_recipients( $settings )
+  {
+    if ( array_key_exists('tracking_alert_recipient_emails', $settings) && '' !== $settings['tracking_alert_recipient_emails'] ) {
+      $recipients = self::normalize_alert_recipient_emails($settings['tracking_alert_recipient_emails']);
+      return false === $recipients ? '' : $recipients;
+    }
+
+    $source = $settings['tracking_alert_recipient_source'] ?? '';
+    $raw = '';
+    if ( is_string($source) && 'admin_email' === sanitize_key($source) ) {
+      $raw = get_option('admin_email', '');
+    } else {
+      // Keep the saved-recipient fallback when the WooCommerce mailer is unavailable.
+      /** @var mixed $woocommerce */
+      $woocommerce = function_exists('WC') ? WC() : null;
+      if ( is_object($woocommerce) && method_exists($woocommerce, 'mailer') ) {
+        $mailer = $woocommerce->mailer();
+        if ( is_object($mailer) && method_exists($mailer, 'get_emails') ) {
+          foreach ( $mailer->get_emails() as $email ) {
+            $email_id = '';
+            if ( is_object($email) && isset($email->id) ) {
+              $email_id = $email->id;
+            } elseif ( is_object($email) && is_callable(array($email, 'get_id')) ) {
+              $email_id = $email->get_id();
+            }
+            if ( 'new_order' === $email_id && is_callable(array($email, 'get_recipient')) ) {
+              $raw = $email->get_recipient();
+              break;
+            }
+          }
+        }
+      }
+      if ( '' === $raw ) {
+        $email_settings = get_option('woocommerce_new_order_settings', array());
+        $raw = is_array($email_settings) && isset($email_settings['recipient']) && is_string($email_settings['recipient'])
+          ? $email_settings['recipient']
+          : '';
+      }
+    }
+    $recipients = self::normalize_alert_recipient_emails($raw, false);
+    return false === $recipients ? '' : $recipients;
+  }
+
+  public static function normalize_alert_recipient_emails( $value, $require_all_valid = true )
+  {
+    if ( ! is_string($value) ) {
+      return false;
+    }
+
+    $recipients = array();
+    foreach ( explode(',', str_replace(array("\r", "\n"), ',', $value)) as $candidate ) {
+      $candidate = trim($candidate);
+      if ( '' === $candidate ) {
+        continue;
+      }
+      $recipient = is_email($candidate) ? sanitize_email($candidate) : '';
+      if ( '' === $recipient || ! is_email($recipient) ) {
+        if ( $require_all_valid ) {
+          return false;
+        }
+        continue;
+      }
+      $recipients[$recipient] = $recipient;
+    }
+    return implode(', ', array_values($recipients));
+  }
+
+  private static function alert_labels()
+  {
+    return array(
+      'returning' => __('Shipment returning', 'omnivalt'),
+      'missing' => __('Shipment not found in parcel machine', 'omnivalt'),
+      'stopped' => __('Shipment movement stopped', 'omnivalt'),
+    );
+  }
+
+  private static function prune_completed_actions( &$sync )
+  {
+    if ( empty($sync[self::ACTIONS_KEY]) || ! is_array($sync[self::ACTIONS_KEY]) ) {
+      return;
+    }
+    foreach ( $sync[self::ACTIONS_KEY] as $action_key => $action ) {
+      if ( ! is_array($action) ) {
+        unset($sync[self::ACTIONS_KEY][$action_key]);
+        continue;
+      }
+      if ( ! empty($action['status_done']) && ! empty($action['alerts_done']) ) {
+        unset($sync[self::ACTIONS_KEY][$action_key]);
+      }
+    }
+    if ( empty($sync[self::ACTIONS_KEY]) ) {
+      unset($sync[self::ACTIONS_KEY]);
+    }
+  }
+}

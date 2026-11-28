@@ -990,23 +990,23 @@ body[class*='_page_omniva-manifest'] #wpbody-content {
   padding: 6px 15px;
   border: 1px solid var(--omniva-manifest-line);
   border-radius: 999px;
-  background: #e5e5e5;
-  color: #777;
+  background: var(--omnivalt-order-status-default-background);
+  color: var(--omnivalt-order-status-default-text);
   box-shadow: none;
 }
 
 .page-omniva_manifest
   .omnivalt-manifest-page__orders-card
   .order-status.status-completed {
-  background: #c8d7e1;
-  color: #2e4453;
+  background: var(--omnivalt-order-status-completed-background);
+  color: var(--omnivalt-order-status-completed-text);
 }
 
 .page-omniva_manifest
   .omnivalt-manifest-page__orders-card
   .order-status.status-on-hold {
-  background: #f8dda7;
-  color: #94660c;
+  background: var(--omnivalt-order-status-on-hold-background);
+  color: var(--omnivalt-order-status-on-hold-text);
 }
 
 .page-omniva_manifest
@@ -1015,15 +1015,15 @@ body[class*='_page_omniva-manifest'] #wpbody-content {
 .page-omniva_manifest
   .omnivalt-manifest-page__orders-card
   .order-status.status-trash {
-  background: #eba3a3;
-  color: #761919;
+  background: var(--omnivalt-order-status-failed-background);
+  color: var(--omnivalt-order-status-failed-text);
 }
 
 .page-omniva_manifest
   .omnivalt-manifest-page__orders-card
   .order-status.status-processing {
-  background: #c6e1c6;
-  color: #5b841b;
+  background: var(--omnivalt-order-status-processing-background);
+  color: var(--omnivalt-order-status-processing-text);
 }
 
 .page-omniva_manifest

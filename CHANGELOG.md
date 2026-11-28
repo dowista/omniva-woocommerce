@@ -8,10 +8,13 @@
 - added tracking support for recently registered shipments and kept tracking linked to orders when address cards are regenerated
 - added a Shipment Status filter that uses the same tracking statuses as the shipment badges
 - added a What's New dialog that opens in Settings or Shipments until dismissed for the store, with a View button in Settings
+- added order fulfilment settings to automatically change WooCommerce order statuses based on shipment tracking, with rules that can match any or all linked shipments
+- added configurable email alerts for the store team when a shipment starts returning, goes missing from a parcel machine, or stops moving, with custom recipient addresses
 
 ### Improved
 - renamed the Shipments page heading to "Omniva Shipments"
 - improved manifest date filtering with a single date-range field, an inclusive end date, and clear feedback for invalid dates
+- improved layout and spacing in the plugin's admin interface
 
 ### Fixed
 - fixed Shipments dialogs and the mobile filter panel to extend to the top of the screen

@@ -1138,15 +1138,15 @@ body[class*='_page_omnivalt-settings'].omnivalt-settings-sidebar-open {
 #omnivalt-settings-root
   .woocommerce
   table.form-table.omniva-settings
-  input:focus,
+  input:focus-visible,
 #omnivalt-settings-root
   .woocommerce
   table.form-table.omniva-settings
-  select:focus,
+  select:focus-visible,
 #omnivalt-settings-root
   .woocommerce
   table.form-table.omniva-settings
-  textarea:focus {
+  textarea:focus-visible {
   border-color: var(--omniva-line-strong);
   box-shadow: inset 0 0 0 0.0625rem var(--omniva-line-strong);
 }
@@ -2921,5 +2921,553 @@ body[class*='_page_omnivalt-settings'].omnivalt-settings-sidebar-open {
 
   #omnivalt-settings-root .omnivalt-pickup-window__fields {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Opt-in layout for settings rows that belong to a parent setting. */
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row:not(.hidden) {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(220px, 0.8fr);
+  column-gap: 24px;
+  align-items: center;
+  padding: 14px 16px;
+  background: #f3f8f5;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row--control
+  > th.titledesc {
+  display: flex;
+  flex-direction: column;
+  grid-column: 1;
+  grid-row: 1;
+  align-items: flex-start;
+  gap: 3px;
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.35rem;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row--control
+  > th.titledesc
+  > .description {
+  margin: 0;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row
+  .omniva-field__desc {
+  font-size: 0.8125rem;
+  line-height: 1.35rem;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row--control
+  > td.forminp {
+  grid-column: 2;
+  grid-row: 1;
+  padding: 0;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row--control
+  > td.forminp
+  > fieldset
+  > input:not([type='hidden']),
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row--control
+  > td.forminp
+  > fieldset
+  > select,
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row--control
+  > td.forminp
+  > fieldset
+  > textarea {
+  width: 100%;
+  max-width: none;
+  min-height: 42px;
+  font-size: 0.875rem;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row--control
+  > td.forminp
+  > fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row--toggle
+  > td.forminp {
+  grid-column: 1 / -1;
+  padding: 0;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row--toggle
+  > td.forminp
+  > fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 38px;
+  row-gap: 6px;
+  align-items: center;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row--toggle
+  > td.forminp
+  > fieldset
+  > label {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr) 38px;
+  align-items: center;
+  column-gap: 24px;
+  font-size: 0.875rem;
+  line-height: 1.35rem;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row--toggle
+  input[type='checkbox'] {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  margin: 0;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row--toggle
+  .omniva-field__desc {
+  grid-column: 1;
+  grid-row: 2;
+  margin: 0;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row--wide
+  > th.titledesc {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  margin: 0;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row--wide
+  > td.forminp {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  padding: 0;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva-settings-group__row--wide
+  > td.forminp
+  > fieldset {
+  width: 100%;
+}
+
+@media (max-width: 600px) {
+  #omnivalt-settings-root
+    .woocommerce
+    table.form-table.omniva-settings
+    tr.omniva-settings-group__row:not(.hidden) {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 8px;
+    padding: 12px;
+  }
+
+  #omnivalt-settings-root
+    .woocommerce
+    table.form-table.omniva-settings
+    tr.omniva-settings-group__row--control
+    > th.titledesc,
+  #omnivalt-settings-root
+    .woocommerce
+    table.form-table.omniva-settings
+    tr.omniva-settings-group__row--control
+    > td.forminp {
+    grid-column: 1;
+  }
+
+  #omnivalt-settings-root
+    .woocommerce
+    table.form-table.omniva-settings
+    tr.omniva-settings-group__row--control
+    > th.titledesc {
+    grid-row: 1;
+  }
+
+  #omnivalt-settings-root
+    .woocommerce
+    table.form-table.omniva-settings
+    tr.omniva-settings-group__row--control
+    > td.forminp {
+    grid-row: 2;
+  }
+
+  #omnivalt-settings-root
+    .woocommerce
+    table.form-table.omniva-settings
+    tr.omniva-settings-group__row--control
+    > td.forminp
+    > fieldset {
+    display: flex;
+    flex-direction: column;
+  }
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  tr.omniva_tracking_auto.omniva-settings-group__row--wide {
+  row-gap: 8px;
+}
+
+#omnivalt-settings-root .omnivalt-tracking-rule-builder {
+  --tracking-rule-columns: minmax(0, 0.8fr) minmax(0, 0.8fr) minmax(0, 1.4fr)
+    28px;
+  display: flex;
+  width: 100%;
+  max-width: 760px;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+#omnivalt-settings-root .omnivalt-tracking-rule-builder__header,
+#omnivalt-settings-root .omnivalt-tracking-rule-builder__row {
+  display: grid;
+  grid-template-columns: var(--tracking-rule-columns);
+  align-items: center;
+  column-gap: 8px;
+}
+
+#omnivalt-settings-root .omnivalt-tracking-rule-builder__header {
+  padding: 0 0 6px;
+  border-bottom: 1px solid var(--omniva-line);
+  color: var(--omniva-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+#omnivalt-settings-root .omnivalt-tracking-rule-builder__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+#omnivalt-settings-root .omnivalt-tracking-rule-builder__row {
+  min-width: 0;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--omniva-line);
+}
+
+#omnivalt-settings-root .omnivalt-tracking-rule-builder__field {
+  min-width: 0;
+}
+
+#omnivalt-settings-root .omnivalt-tracking-rule-builder .screen-reader-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+#omnivalt-settings-root .omnivalt-tracking-rule-builder__label {
+  display: block;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  .omnivalt-tracking-rule-builder
+  select[data-rule-kind] {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 27px 0 9px;
+  border: 1px solid #8c8f94;
+  border-radius: 5px;
+  background-color: #fff;
+  color: #2d2d2d;
+  font-family: inherit;
+  font-size: 0.8125rem;
+  line-height: 1.2;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  .omnivalt-tracking-rule-builder
+  select[data-rule-kind='shipment'],
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  .omnivalt-tracking-rule-builder
+  select[data-rule-kind='order'] {
+  border-left-width: 4px;
+  border-left-color: #c7c7c7;
+  padding-left: 7px;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  .omnivalt-tracking-rule-builder
+  select[data-rule-kind='shipment'][data-status='processing'],
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  .omnivalt-tracking-rule-builder
+  select[data-rule-kind='shipment'][data-status='parcel_machine'] {
+  border-left-color: #ffbc01;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  .omnivalt-tracking-rule-builder
+  select[data-rule-kind='shipment'][data-status='delivered'],
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  .omnivalt-tracking-rule-builder
+  select[data-rule-kind='shipment'][data-status='returned'] {
+  border-left-color: var(--omniva-green);
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  .omnivalt-tracking-rule-builder
+  select[data-rule-kind='shipment'][data-status='post_office'] {
+  border-left-color: var(--omniva-accent);
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  .omnivalt-tracking-rule-builder
+  select[data-rule-kind='shipment'][data-status='pickup'],
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  .omnivalt-tracking-rule-builder
+  select[data-rule-kind='shipment'][data-status='returning'] {
+  border-left-color: var(--omniva-accent);
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  .omnivalt-tracking-rule-builder
+  select[data-rule-kind='order'][data-status='completed'] {
+  border-left-color: var(--omnivalt-order-status-completed-background);
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  .omnivalt-tracking-rule-builder
+  select[data-rule-kind='order'][data-status='on-hold'] {
+  border-left-color: var(--omnivalt-order-status-on-hold-background);
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  .omnivalt-tracking-rule-builder
+  select[data-rule-kind='order'][data-status='failed'],
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  .omnivalt-tracking-rule-builder
+  select[data-rule-kind='order'][data-status='trash'] {
+  border-left-color: var(--omnivalt-order-status-failed-background);
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  .omnivalt-tracking-rule-builder
+  select[data-rule-kind='order'][data-status='processing'] {
+  border-left-color: var(--omnivalt-order-status-processing-background);
+}
+
+#omnivalt-settings-root
+  .omnivalt-tracking-rule-builder
+  select[data-rule-kind]:focus-visible,
+#omnivalt-settings-root .omnivalt-tracking-rule-builder__add:focus-visible,
+#omnivalt-settings-root .omnivalt-tracking-rule-builder__remove:focus-visible {
+  outline: 0px solid var(--omniva-accent) !important;
+  outline-offset: 0px;
+  box-shadow: none !important;
+}
+
+#omnivalt-settings-root :focus:not(:focus-visible) {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+#omnivalt-settings-root .omnivalt-tracking-rule-builder__remove {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid #c7c7c7;
+  border-radius: 50%;
+  background: #fff;
+  color: #555;
+  cursor: pointer;
+  font: 400 18px/1 sans-serif;
+}
+
+#omnivalt-settings-root .omnivalt-tracking-rule-builder__remove:hover {
+  border-color: var(--omniva-error);
+  color: var(--omniva-error);
+}
+
+#omnivalt-settings-root .omnivalt-tracking-rule-builder__add {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--omniva-line-strong);
+  border-radius: 5px;
+  background: #fff;
+  color: #2d2d2d;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 0.8125rem;
+}
+
+#omnivalt-settings-root .omnivalt-tracking-rule-builder__add > span {
+  color: var(--omniva-accent);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+#omnivalt-settings-root
+  .omnivalt-tracking-rule-builder__add:hover:not(:disabled) {
+  background: var(--omniva-accent-soft);
+}
+
+#omnivalt-settings-root .omnivalt-tracking-rule-builder__add:disabled {
+  border-color: var(--omniva-line);
+  color: var(--omniva-muted);
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+#omnivalt-settings-root
+  .woocommerce
+  table.form-table.omniva-settings
+  .omnivalt-tracking-rule-builder
+  > .description {
+  max-width: 760px;
+  margin: 2px 0 0;
+  color: var(--omniva-muted);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+@media (max-width: 600px) {
+  #omnivalt-settings-root .omnivalt-tracking-rule-builder__header {
+    display: none;
+  }
+
+  #omnivalt-settings-root .omnivalt-tracking-rule-builder__row {
+    grid-template-columns: minmax(0, 1fr) 28px;
+    align-items: start;
+    row-gap: 8px;
+    padding: 10px 0;
+  }
+
+  #omnivalt-settings-root .omnivalt-tracking-rule-builder__field {
+    grid-column: 1;
+  }
+
+  #omnivalt-settings-root
+    .omnivalt-tracking-rule-builder__field
+    .omnivalt-tracking-rule-builder__label {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0 0 3px;
+    padding: 0;
+    overflow: visible;
+    clip: auto;
+    color: var(--omniva-muted);
+    font-size: 0.7rem;
+    font-weight: 600;
+    line-height: 1.2;
+    white-space: normal;
+  }
+
+  #omnivalt-settings-root .omnivalt-tracking-rule-builder__remove {
+    grid-column: 2;
+    grid-row: 1;
   }
 }

@@ -236,12 +236,7 @@ class OmnivaLt_Manifest_Page
 
   public static function tracking_labels()
   {
-    return array(
-      'registered' => __('Registered', 'omnivalt'), 'processing' => __('Processing', 'omnivalt'),
-      'parcel_machine' => __('In parcel machine', 'omnivalt'), 'post_office' => __('At post office', 'omnivalt'),
-      'pickup' => __('Ready for pickup', 'omnivalt'), 'delivered' => __('Delivered', 'omnivalt'),
-      'returning' => __('Returning', 'omnivalt'), 'returned' => __('Returned', 'omnivalt'), 'cancelled' => __('Cancelled', 'omnivalt'),
-    );
+    return OmnivaLt_Tracking_Sync::status_labels();
   }
 
   private static function format_tracking_event_date( $value )

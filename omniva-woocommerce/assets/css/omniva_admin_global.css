@@ -6,6 +6,20 @@
   -ms-user-select: none; /* Internet Explorer/Edge */
   user-select: none; /* Non-prefixed version, currently supported by Chrome, Edge, Opera and Firefox */
 }
+
+:root {
+  --omnivalt-order-status-default-background: #e5e5e5;
+  --omnivalt-order-status-default-text: #777;
+  --omnivalt-order-status-completed-background: #c8d7e1;
+  --omnivalt-order-status-completed-text: #2e4453;
+  --omnivalt-order-status-on-hold-background: #f8dda7;
+  --omnivalt-order-status-on-hold-text: #94660c;
+  --omnivalt-order-status-failed-background: #eba3a3;
+  --omnivalt-order-status-failed-text: #761919;
+  --omnivalt-order-status-processing-background: #c6e1c6;
+  --omnivalt-order-status-processing-text: #5b841b;
+}
+
 .omnivalt-tip {
   position: relative;
   display: inline-block;

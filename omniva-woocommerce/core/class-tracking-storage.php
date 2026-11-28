@@ -255,6 +255,21 @@ class OmnivaLt_Tracking_Storage
     return '' === $this->db->last_error && is_array($barcodes) ? $barcodes : false;
   }
 
+  public function order_ids_for_barcode( $barcode )
+  {
+    $barcode = self::normalize_barcode($barcode);
+    if ( false === $barcode ) {
+      return false;
+    }
+    $order_ids = $this->db->get_col($this->db->prepare(
+      "SELECT order_id FROM {$this->links_table} WHERE barcode = %s ORDER BY order_id",
+      $barcode
+    ));
+    return '' === $this->db->last_error && is_array($order_ids)
+      ? array_values(array_filter(array_map('absint', $order_ids)))
+      : false;
+  }
+
   /** Remove an order link and remove shipment states only when no order uses them. */
   public function delete_order( $order_id )
   {

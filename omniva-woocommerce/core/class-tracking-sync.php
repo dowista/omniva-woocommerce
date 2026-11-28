@@ -194,6 +194,57 @@ class OmnivaLt_Tracking_Sync
     return $where . $wpdb->prepare(" AND {$posts_table}.ID > %d", $after);
   }
 
+  /** Read the account state directly from the database rather than from this request's option cache. */
+  public static function read_state( $account_id )
+  {
+    $key = 'omnivalt_tracking_sync_' . $account_id;
+    self::flush_option_cache($key);
+    $state = get_option($key, array());
+    return is_array($state) ? $state : array();
+  }
+
+  /**
+   * Apply a change to the latest stored account state under a state-only lock.
+   *
+   * Every writer must express its change against the fresh state passed to the mutator so concurrent
+   * sync, registration, and alert jobs cannot overwrite each other's queued actions or cursors.
+   *
+   * @return array|false The stored state, or false when the lock, mutator, or write fails.
+   */
+  public static function update_state( $account_id, $mutator )
+  {
+    global $wpdb;
+    if ( ! is_string($account_id) || '' === $account_id || ! is_callable($mutator) ) {
+      return false;
+    }
+    $key = 'omnivalt_tracking_sync_' . $account_id;
+    $lock = 'omnivalt-tracking-state-' . substr(hash('sha256', $wpdb->prefix . $account_id), 0, 32);
+    // The lock is never held while another lock is requested, so waiting for it cannot deadlock.
+    return self::storage()->with_lock($lock, 5, function() use ($account_id, $key, $mutator) {
+      $current = self::read_state($account_id);
+      $next = call_user_func($mutator, $current);
+      if ( ! is_array($next) ) {
+        return false;
+      }
+      if ( $next === $current ) {
+        return $current;
+      }
+      update_option($key, $next, false);
+      self::flush_option_cache($key);
+      return get_option($key) === $next ? $next : false;
+    });
+  }
+
+  private static function flush_option_cache( $key )
+  {
+    wp_cache_delete($key, 'options');
+    $missing = wp_cache_get('notoptions', 'options');
+    if ( is_array($missing) && isset($missing[$key]) ) {
+      unset($missing[$key]);
+      wp_cache_set('notoptions', $missing, 'options');
+    }
+  }
+
   public static function manual_retry_after( $state )
   {
     $last_update = max((int) ($state['last_success'] ?? 0), (int) ($state['last_manual'] ?? 0));
@@ -212,15 +263,20 @@ class OmnivaLt_Tracking_Sync
     $completed = self::storage()->with_lock($lock, 0, function() use ($account, $manual) {
       try {
         if ( true === $manual ) {
-          $key = 'omnivalt_tracking_sync_' . $account['id'];
-          $state = get_option($key, array());
-          $state = is_array($state) ? $state : array();
-          if ( self::manual_retry_after($state) > 0 ) {
-            return true;
-          }
-          $state['last_manual'] = time();
-          if ( ! update_option($key, $state, false) ) {
+          $throttled = false;
+          $state = self::update_state($account['id'], function( $state ) use ( &$throttled ) {
+            if ( self::manual_retry_after($state) > 0 ) {
+              $throttled = true;
+              return $state;
+            }
+            $state['last_manual'] = time();
+            return $state;
+          });
+          if ( false === $state ) {
             throw new \RuntimeException('Manual tracking synchronization could not be recorded.');
+          }
+          if ( $throttled ) {
+            return true;
           }
         }
         self::run_locked($account, true === $manual);
@@ -257,7 +313,6 @@ class OmnivaLt_Tracking_Sync
       self::schedule(time() + HOUR_IN_SECONDS, false);
       return;
     }
-    $key = 'omnivalt_tracking_sync_' . $account['id'];
     $barcodes = $storage->linked_pending_barcodes($account['id']);
     if ( false === $barcodes ) {
       throw new \RuntimeException('Tracking storage unavailable.');
@@ -265,27 +320,39 @@ class OmnivaLt_Tracking_Sync
     foreach ( $barcodes as $barcode ) {
       self::apply_pending_barcode($storage, $account['id'], $barcode);
     }
-    $sync = get_option($key, array());
-    $sync = is_array($sync) ? $sync : array();
-    if ( ! empty($sync['last_success']) && $sync['last_success'] < time() - 30 * DAY_IN_SECONDS && ($sync['gap_seen'] ?? 0) !== $sync['last_success'] ) {
-      $sync['gap'] = true;
-      $sync['gap_seen'] = $sync['last_success'];
-      $sync['gap_id'] = hash('sha256', 'last_success:' . $sync['last_success']);
-      // Persist before querying: an API failure must not hide the data gap.
-      update_option($key, $sync, false);
+    $sync = self::read_state($account['id']);
+    OmnivaLt_Tracking_Automations::schedule_pending_alerts($sync);
+    OmnivaLt_Tracking_Automations::process_pending_status_actions($storage, $account['id'], $sync);
+    // Persist before querying: an API failure must not hide the data gap.
+    $gap_state = self::update_state($account['id'], function( $state ) {
+      if ( ! empty($state['last_success']) && $state['last_success'] < time() - 30 * DAY_IN_SECONDS && ($state['gap_seen'] ?? 0) !== $state['last_success'] ) {
+        $state['gap'] = true;
+        $state['gap_seen'] = $state['last_success'];
+        $state['gap_id'] = hash('sha256', 'last_success:' . $state['last_success']);
+      }
+      return $state;
+    });
+    if ( false !== $gap_state ) {
+      $sync = $gap_state;
     }
     if ( empty($sync['start']) || (empty($sync['cursor']) && strtotime($sync['start'] . ' UTC') < time() - 29 * DAY_IN_SECONDS) ) {
-      if ( ! empty($sync['start']) ) {
-        $sync['gap'] = true;
-        $sync['gap_id'] = hash('sha256', 'start:' . $sync['start']);
-      }
-      $sync['start'] = gmdate('Y-m-d\TH:i:s', time() - 10 * DAY_IN_SECONDS);
-      update_option($key, $sync, false);
-      if ( get_option($key) !== $sync ) {
+      $start_state = self::update_state($account['id'], function( $state ) {
+        if ( ! empty($state['start']) && (! empty($state['cursor']) || strtotime($state['start'] . ' UTC') >= time() - 29 * DAY_IN_SECONDS) ) {
+          return $state;
+        }
+        if ( ! empty($state['start']) ) {
+          $state['gap'] = true;
+          $state['gap_id'] = hash('sha256', 'start:' . $state['start']);
+        }
+        $state['start'] = gmdate('Y-m-d\TH:i:s', time() - 10 * DAY_IN_SECONDS);
+        return $state;
+      });
+      if ( false === $start_state ) {
         self::record_failure($account['id'], 'storage');
         self::schedule(time() + HOUR_IN_SECONDS, false);
         return;
       }
+      $sync = $start_state;
     }
     $api = new OmnivaLt_Api_Omx_Tracking($account['user'], $account['password']);
     $result = ! empty($sync['cursor']) ? $api->get_events_since_id($sync['cursor']) : $api->get_events_since_time($sync['start']);
@@ -318,46 +385,69 @@ class OmnivaLt_Tracking_Sync
       $write_conflict = null === $result;
       return true === $result;
     };
-    $advance = function( $cursor ) use ($key, &$sync) {
-      $sync['cursor'] = $cursor;
-      update_option($key, $sync, false);
-      return get_option($key) === $sync;
+    $advance = function( $cursor ) use ($account, &$sync) {
+      $state = self::update_state($account['id'], function( $state ) use ( $cursor ) {
+        $state['cursor'] = $cursor;
+        return $state;
+      });
+      if ( false === $state ) {
+        return false;
+      }
+      $sync = $state;
+      return true;
     };
     $pending = function( $event ) use ($storage, $account) { return $storage->save_pending($account['id'], $event); };
-    if ( ! OmnivaLt_Tracking_Sync::process_page($result['data']['content'], $load, $save, $advance, $pending) ) {
+    $queue_transitions = function( $transitions ) use ($account, &$sync) {
+      return OmnivaLt_Tracking_Automations::queue_transitions($account['id'], $transitions, $sync);
+    };
+    if ( ! OmnivaLt_Tracking_Sync::process_page($result['data']['content'], $load, $save, $advance, $pending, $queue_transitions) ) {
       self::record_failure($account['id'], $write_conflict ? 'write_conflict' : 'storage');
       self::schedule(time() + ($write_conflict ? MINUTE_IN_SECONDS : HOUR_IN_SECONDS), $write_conflict);
       return;
     }
     $last_page = $result['data']['last'];
-    $sync['in_progress'] = ! $last_page;
-    unset($sync['failed_since'], $sync['last_failure']);
-    if ( $last_page ) {
-      // No ID exists for an empty feed; retain a rolling overlap for bootstrap.
-      if ( empty($sync['cursor']) ) {
-        $sync['start'] = gmdate('Y-m-d\TH:i:s', time() - 10 * DAY_IN_SECONDS);
+    $page_state = self::update_state($account['id'], function( $state ) use ( $last_page ) {
+      $state['in_progress'] = ! $last_page;
+      unset($state['failed_since'], $state['last_failure']);
+      if ( $last_page ) {
+        // No ID exists for an empty feed; retain a rolling overlap for bootstrap.
+        if ( empty($state['cursor']) ) {
+          $state['start'] = gmdate('Y-m-d\TH:i:s', time() - 10 * DAY_IN_SECONDS);
+        }
+        $state['last_success'] = time();
       }
-      $sync['last_success'] = time();
-    }
-    update_option($key, $sync, false);
-    if ( get_option($key) !== $sync ) {
+      return $state;
+    });
+    if ( false === $page_state ) {
       self::record_failure($account['id'], 'storage');
       self::schedule(time() + HOUR_IN_SECONDS, false);
       return;
     }
+    $sync = $page_state;
+    OmnivaLt_Tracking_Automations::process_pending_status_actions($storage, $account['id'], $sync);
     if ( ! $last_page ) {
       self::schedule(time() + MINUTE_IN_SECONDS);
       return;
     }
+    OmnivaLt_Tracking_Automations::queue_pending_alert_batches($storage, $account['id'], $sync);
+    OmnivaLt_Tracking_Automations::schedule_pending_alerts($sync);
 
     // The OMX page is committed. Recovery failures must not mark it as failed.
     $recovery_saved = true;
     try {
       $previous_recovery = $sync['link_recovery'] ?? null;
       $recovering = self::recover_pending_links($storage, $account['id'], $sync, $manual);
-      if ( $previous_recovery !== ($sync['link_recovery'] ?? null) ) {
-        update_option($key, $sync, false);
-        $recovery_saved = get_option($key) === $sync;
+      $recovery = $sync['link_recovery'] ?? null;
+      if ( $previous_recovery !== $recovery ) {
+        // Recovery can queue actions while it runs; persist only its own progress.
+        $recovery_state = self::update_state($account['id'], function( $state ) use ( $recovery ) {
+          $state['link_recovery'] = $recovery;
+          return $state;
+        });
+        $recovery_saved = false !== $recovery_state;
+        if ( $recovery_saved ) {
+          $sync = $recovery_state;
+        }
       }
     } catch ( \Throwable $e ) {
       $recovering = false;
@@ -482,23 +572,23 @@ class OmnivaLt_Tracking_Sync
 
   private static function record_failure( $account_id, $code = 'unknown', $http_status = 0 )
   {
-    $key = 'omnivalt_tracking_sync_' . $account_id;
-    $sync = get_option($key, array());
-    $sync = is_array($sync) ? $sync : array();
-    if ( empty($sync['failed_since']) ) {
-      $sync['failed_since'] = time();
-    }
     $supported_codes = array('transport', 'http', 'invalid_response', 'invalid_cursor_response', 'unordered_events',
       'invalid_cursor', 'invalid_timestamp', 'missing_credentials', 'storage', 'write_conflict');
     $code = in_array($code, $supported_codes, true) ? $code : 'unknown';
-    $sync['last_failure'] = array('code' => $code);
+    $failure = array('code' => $code);
     if ( is_string($http_status) && 1 === preg_match('/^[1-5][0-9]{2}$/D', $http_status) ) {
       $http_status = (int) $http_status;
     }
     if ( 'http' === $code && is_int($http_status) && $http_status >= 100 && $http_status <= 599 ) {
-      $sync['last_failure']['http_status'] = $http_status;
+      $failure['http_status'] = $http_status;
     }
-    update_option($key, $sync, false);
+    self::update_state($account_id, function( $state ) use ( $failure ) {
+      if ( empty($state['failed_since']) ) {
+        $state['failed_since'] = time();
+      }
+      $state['last_failure'] = $failure;
+      return $state;
+    });
   }
 
   public static function schedule( $timestamp, $replace = true )
@@ -545,6 +635,21 @@ class OmnivaLt_Tracking_Sync
   {
     global $wpdb;
     return new OmnivaLt_Tracking_Storage($wpdb);
+  }
+
+  public static function status_labels()
+  {
+    return array(
+      'registered' => __('Registered', 'omnivalt'),
+      'processing' => __('Processing', 'omnivalt'),
+      'parcel_machine' => __('In parcel machine', 'omnivalt'),
+      'post_office' => __('At post office', 'omnivalt'),
+      'pickup' => __('Ready for pickup', 'omnivalt'),
+      'delivered' => __('Delivered', 'omnivalt'),
+      'returning' => __('Returning', 'omnivalt'),
+      'returned' => __('Returned', 'omnivalt'),
+      'cancelled' => __('Cancelled', 'omnivalt'),
+    );
   }
 
   public static function registered( $order_id, $barcodes )
@@ -680,7 +785,21 @@ class OmnivaLt_Tracking_Sync
         if ( isset($registration_dates[$barcode]) ) {
           $state['registered_at'] = $registration_dates[$barcode];
         }
-        $storage->write_result($account, $barcode, $state, null);
+        $transition = array(array(
+          'barcode' => $barcode,
+          'event_id' => 'local-' . substr(hash('sha256', $account . ':' . $order_id . ':' . $barcode), 0, 32),
+          'before' => array('shipment_status' => '', 'warnings' => array('missing' => false, 'stopped' => false)),
+          'after' => array('shipment_status' => 'registered', 'warnings' => array('missing' => false, 'stopped' => false)),
+        ));
+        $sync = null;
+        if ( ! OmnivaLt_Tracking_Automations::queue_transitions($account, $transition, $sync) ) {
+          $all_linked = false;
+          continue;
+        }
+        if ( true !== $storage->write_result($account, $barcode, $state, null) ) {
+          $all_linked = false;
+          continue;
+        }
       }
       $pending = $storage->pending($account, $barcode);
       if ( is_array($pending) && ! empty($pending) ) {
@@ -730,9 +849,20 @@ class OmnivaLt_Tracking_Sync
       if ( false === $row ) {
         return false;
       }
-      $state = self::state_with_events($row['state'] ?? array(), $events);
+      $transitions = array();
+      $state = self::state_with_events($row['state'] ?? array(), $events, $transitions);
       if ( false === $state ) {
         return false;
+      }
+      if ( ! empty($transitions) ) {
+        foreach ( $transitions as &$transition ) {
+          $transition['barcode'] = $barcode;
+        }
+        unset($transition);
+        $sync = null;
+        if ( ! OmnivaLt_Tracking_Automations::queue_transitions($account, $transitions, $sync) ) {
+          return false;
+        }
       }
       $result = $storage->write_result($account, $barcode, $state, null === $row ? null : $row['revision']);
       if ( null !== $result ) {
@@ -769,8 +899,11 @@ class OmnivaLt_Tracking_Sync
     return null;
   }
 
-  private static function state_with_events( $state, $events )
+  private static function state_with_events( $state, $events, &$transitions = null )
   {
+    if ( null !== $transitions ) {
+      $transitions = array();
+    }
     if ( empty($events) ) {
       return $state;
     }
@@ -782,16 +915,17 @@ class OmnivaLt_Tracking_Sync
       }
       $normalized_events[] = $normalized;
     }
-    return self::state_with_normalized_events($state, $normalized_events);
+    return self::state_with_normalized_events($state, $normalized_events, $transitions);
   }
 
-  private static function state_with_normalized_events( $state, $events )
+  private static function state_with_normalized_events( $state, $events, &$transitions = null )
   {
     $stored = $state['events'] ?? array();
     if ( ! is_array($stored) ) {
       return false;
     }
     $history = array();
+    $new_event_ids = array();
     foreach ( $stored as $event ) {
       if ( ! is_array($event) || ! isset($event['event_id'], $event['event_code'])
         || ! is_string($event['event_id']) || false === self::event_id($event['event_id'])
@@ -801,7 +935,10 @@ class OmnivaLt_Tracking_Sync
       $history[$event['event_id']] = $event;
     }
     foreach ( $events as $event ) {
-      $history[$event['event_id']] = $history[$event['event_id']] ?? $event;
+      if ( ! isset($history[$event['event_id']]) ) {
+        $history[$event['event_id']] = $event;
+        $new_event_ids[$event['event_id']] = true;
+      }
     }
     $history = array_values($history);
     usort($history, function( $left, $right ) {
@@ -811,10 +948,31 @@ class OmnivaLt_Tracking_Sync
     // Replay in ID order so an older pending event can change the latest status and warnings.
     $summary = ! empty($state['registered_locally']) ? array('registered_locally' => true, 'shipment_status' => 'registered') : array();
     foreach ( $history as $event ) {
+      $before = self::state_change_snapshot($summary);
       $summary = self::reduce_event($summary, $event['event_code']);
+      $after = self::state_change_snapshot($summary);
+      if ( null !== $transitions && isset($new_event_ids[$event['event_id']]) && $before !== $after ) {
+        $transitions[] = array(
+          'event_id' => $event['event_id'],
+          'before' => $before,
+          'after' => $after,
+        );
+      }
     }
     $summary['events'] = $history;
     return $summary;
+  }
+
+  private static function state_change_snapshot( $state )
+  {
+    $warnings = isset($state['warnings']) && is_array($state['warnings']) ? $state['warnings'] : array();
+    return array(
+      'shipment_status' => isset($state['shipment_status']) && is_string($state['shipment_status']) ? $state['shipment_status'] : '',
+      'warnings' => array(
+        'missing' => ! empty($warnings['missing']),
+        'stopped' => ! empty($warnings['stopped']),
+      ),
+    );
   }
 
   private static function normalize_event( $event )
@@ -1014,9 +1172,10 @@ class OmnivaLt_Tracking_Sync
   }
 
 
-  public static function process_page( $events, $load_state, $save_state, $save_cursor, $save_unmatched = null )
+  public static function process_page( $events, $load_state, $save_state, $save_cursor, $save_unmatched = null, $on_transitions = null )
   {
-    if ( ! is_array($events) || ! is_callable($load_state) || ! is_callable($save_state) || ! is_callable($save_cursor) ) {
+    if ( ! is_array($events) || ! is_callable($load_state) || ! is_callable($save_state) || ! is_callable($save_cursor)
+      || (null !== $on_transitions && ! is_callable($on_transitions)) ) {
       return false;
     }
     $states = array();
@@ -1051,9 +1210,31 @@ class OmnivaLt_Tracking_Sync
       }
     }
 
+    $next_states = array();
+    $state_transitions = array();
     foreach ( $by_barcode as $barcode => $shipment_events ) {
-      $state = self::state_with_events($states[$barcode], $shipment_events);
-      if ( false === $state || true !== call_user_func($save_state, (string) $barcode, $state) ) {
+      $transitions = array();
+      $state = self::state_with_events($states[$barcode], $shipment_events, $transitions);
+      if ( false === $state ) {
+        return false;
+      }
+      $next_states[$barcode] = $state;
+      foreach ( $transitions as $transition ) {
+        $transition['barcode'] = (string) $barcode;
+        $state_transitions[] = $transition;
+      }
+    }
+    if ( ! empty($state_transitions) ) {
+      usort($state_transitions, function( $left, $right ) {
+        $event_order = self::compare_ids($left['event_id'], $right['event_id']);
+        return 0 !== $event_order ? $event_order : strcmp($left['barcode'], $right['barcode']);
+      });
+      if ( null !== $on_transitions && true !== call_user_func($on_transitions, $state_transitions) ) {
+        return false;
+      }
+    }
+    foreach ( $next_states as $barcode => $state ) {
+      if ( true !== call_user_func($save_state, (string) $barcode, $state) ) {
         return false;
       }
     }
