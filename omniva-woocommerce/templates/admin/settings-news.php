@@ -54,10 +54,32 @@ $news_image_url = OMNIVALT_URL . 'assets/img/admin/';
 
       <section class="omnivalt-settings-news__update">
         <div class="omnivalt-settings-news__update-heading">
+          <img class="omnivalt-settings-news__icon" src="<?php echo esc_url($news_image_url . 'news-order-status-icon.png'); ?>" width="128" height="128" alt="" loading="lazy" />
+          <div>
+            <h3><?php esc_html_e('Automatic order status updates', 'omnivalt'); ?></h3>
+            <p><?php esc_html_e('In Settings → Order fulfilment, choose which tracking statuses change the WooCommerce order status. For orders with multiple parcels, set each rule to match any parcel or require all parcels to be in that status.', 'omnivalt'); ?></p>
+          </div>
+        </div>
+        <img class="omnivalt-settings-news__preview" src="<?php echo esc_url($news_image_url . 'tracking-order-status-settings.jpg'); ?>" width="670" height="393" alt="<?php esc_attr_e('Order status rules based on shipment tracking.', 'omnivalt'); ?>" loading="lazy" decoding="async" />
+      </section>
+
+      <section class="omnivalt-settings-news__update">
+        <div class="omnivalt-settings-news__update-heading">
+          <img class="omnivalt-settings-news__icon" src="<?php echo esc_url($news_image_url . 'news-tracking-alerts-icon.png'); ?>" width="128" height="128" alt="" loading="lazy" />
+          <div>
+            <h3><?php esc_html_e('Shipment tracking email alerts', 'omnivalt'); ?></h3>
+            <p><?php esc_html_e('In Settings → Order fulfilment, choose which events notify your store team by email: a shipment starts returning, goes missing from a parcel machine, or stops moving. Add recipient addresses or use the default store recipients.', 'omnivalt'); ?></p>
+          </div>
+        </div>
+        <img class="omnivalt-settings-news__preview" src="<?php echo esc_url($news_image_url . 'tracking-email-alert-settings.jpg'); ?>" width="656" height="513" alt="<?php esc_attr_e('Tracking email alert settings and recipient addresses.', 'omnivalt'); ?>" loading="lazy" decoding="async" />
+      </section>
+
+      <section class="omnivalt-settings-news__update">
+        <div class="omnivalt-settings-news__update-heading">
           <img class="omnivalt-settings-news__icon" src="<?php echo esc_url($news_image_url . 'news-filter-icon.png'); ?>" width="128" height="128" alt="" loading="lazy" />
           <div>
-            <h3><?php esc_html_e('Status and date filters', 'omnivalt'); ?></h3>
-            <p><?php esc_html_e('Filter shipments by the same tracking statuses shown in the shipment list. The date range includes the end date, and invalid dates are flagged.', 'omnivalt'); ?></p>
+            <h3><?php esc_html_e('Shipment status filter', 'omnivalt'); ?></h3>
+            <p><?php esc_html_e('On the Shipments page, choose a tracking status to see only shipments with that status.', 'omnivalt'); ?></p>
             <img class="omnivalt-settings-news__preview omnivalt-settings-news__preview--filter" src="<?php echo esc_url($news_image_url . 'shipment-status-filter.gif'); ?>" width="360" height="365" alt="<?php esc_attr_e('Selecting a tracking status in the shipment filter.', 'omnivalt'); ?>" loading="lazy" decoding="async" />
           </div>
         </div>
