@@ -461,6 +461,7 @@ class OmnivaLt_Core
     require_once $core_dir . 'class-manifest.php';
     require_once $core_dir . 'class-order.php';
     require_once $core_dir . 'class-omniva-order.php';
+    require_once OMNIVALT_DIR . 'compat/class-wpo-pdf-invoices.php';
     require_once $core_dir . 'class-frontend.php';
     require_once $core_dir . 'class-statistics.php';
     require_once $core_dir . 'shipping-method/' . 'class-shipping-method-helper.php';
@@ -530,6 +531,7 @@ class OmnivaLt_Core
 
   private static function load_launch_hooks()
   {
+    OmnivaLt_Compat_Wpo_Pdf_Invoices::init();
     add_action('wp_enqueue_scripts', array('OmnivaLt_Core', 'load_front_scripts'), 99);
     add_action('omniva_admin_manifest_head', array('OmnivaLt_Manifest', 'load_admin_scripts'));
     add_action('admin_enqueue_scripts', array('OmnivaLt_Core', 'load_admin_global_scripts'));
