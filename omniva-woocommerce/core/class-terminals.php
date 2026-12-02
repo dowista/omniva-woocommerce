@@ -304,25 +304,49 @@ class OmnivaLt_Terminals
     return $terminalsList;
   }
 
-  public static function get_terminal_name( $terminal_code, $get_with_country = false )
+  private static function find_terminal_by_id( $terminal_code )
   {
-    $terminals = self::read_terminals_file();
-    $parcel_terminals = '';
-    if ( is_array($terminals) ) {
-      foreach ( $terminals as $terminal ) {
-        if ( (string) $terminal['ZIP'] == $terminal_code ) {
-          $terminal_name = (string) $terminal['NAME'];
-          if ( ! empty($terminal['A1_NAME']) ) {
-            $terminal_name .= ', ' . $terminal['A1_NAME'];
-          }
-          if ( $get_with_country ) {
-            $terminal_name .= ', ' . $terminal['A0_NAME'];
-          }
-          return $terminal_name;
-        }
+    foreach ( self::read_terminals_file() as $terminal ) {
+      if ( isset($terminal['ZIP']) && (string) $terminal['ZIP'] == $terminal_code ) {
+        return $terminal;
       }
     }
+
     return false;
+  }
+
+  public static function get_terminal_details( $terminal_id )
+  {
+    $terminal = self::find_terminal_by_id($terminal_id);
+    if ( ! $terminal ) {
+      return false;
+    }
+
+    $address = self::build_terminal_address($terminal);
+
+    return array(
+      'name' => (string) $terminal['NAME'],
+      'address' => $address === '-' ? '' : $address,
+      'city' => self::build_terminal_city($terminal),
+      'country' => (string) $terminal['A0_NAME'],
+    );
+  }
+
+  public static function get_terminal_name( $terminal_code, $get_with_country = false )
+  {
+    $terminal = self::find_terminal_by_id($terminal_code);
+    if ( ! $terminal ) {
+      return false;
+    }
+
+    $terminal_name = (string) $terminal['NAME'];
+    if ( ! empty($terminal['A1_NAME']) ) {
+      $terminal_name .= ', ' . $terminal['A1_NAME'];
+    }
+    if ( $get_with_country ) {
+      $terminal_name .= ', ' . $terminal['A0_NAME'];
+    }
+    return $terminal_name;
   }
 
   public static function get_terminal_address( $terminal_id, $get_with_country = false )
