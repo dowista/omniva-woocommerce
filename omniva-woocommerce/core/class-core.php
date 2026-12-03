@@ -499,6 +499,7 @@ class OmnivaLt_Core
     require_once $core_dir . 'admin/' . 'class-settings-page.php';
     require_once $core_dir . 'class-order.php';
     require_once $core_dir . 'class-omniva-order.php';
+    require_once OMNIVALT_DIR . 'compat/class-wpo-pdf-invoices.php';
     require_once $core_dir . 'class-frontend.php';
     require_once $core_dir . 'class-statistics.php';
     require_once $core_dir . 'shipping-method/' . 'class-shipping-method-helper.php';
@@ -573,6 +574,10 @@ class OmnivaLt_Core
 
   private static function load_launch_hooks()
   {
+    add_filter('wpo_wcpdf_invoice_pdf_settings_fields', array('OmnivaLt_Compat_Wpo_Pdf_Invoices', 'add_delivery_address_setting'), 10, 2);
+    add_filter('wpo_wcpdf_document_settings_categories', array('OmnivaLt_Compat_Wpo_Pdf_Invoices', 'place_delivery_address_setting'), 10, 3);
+    add_filter('wpo_wcpdf_woocommerce_totals', array('OmnivaLt_Compat_Wpo_Pdf_Invoices', 'format_shipping_total'), 10, 3);
+    add_action('wpo_wcpdf_before_document_notes', array('OmnivaLt_Compat_Wpo_Pdf_Invoices', 'render_delivery_details'), 10, 2);
     add_action('action_scheduler_before_process_queue', array('OmnivaLt_Tracking_Sync', 'initialize_schedule'));
     add_action(OmnivaLt_Tracking_Sync::HOOK, array('OmnivaLt_Tracking_Sync', 'run'));
     add_action(OmnivaLt_Tracking_Sync::LINKS_HOOK, array('OmnivaLt_Tracking_Sync', 'fill_links'));
